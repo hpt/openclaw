@@ -16,7 +16,14 @@ export function normalizeBrowserRequestPath(value: string): string {
   return withLeadingSlash.replace(/\/+$/, "");
 }
 
+export function isBrowserProfileResetRequest(method: string, path: string): boolean {
+  return method === "POST" && normalizeBrowserRequestPath(path) === "/reset-profile";
+}
+
 export function isPersistentBrowserProfileMutation(method: string, path: string): boolean {
+  if (isBrowserProfileResetRequest(method, path)) {
+    return true;
+  }
   const normalizedPath = normalizeBrowserRequestPath(path);
   if (method === "POST" && normalizedPath === "/profiles/create") {
     return true;

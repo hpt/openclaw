@@ -34,7 +34,7 @@ without extra configuration.
 By default, the proxy exposes the node's normal browser profile surface. If you
 set `nodeHost.browserProxy.allowProfiles`, the proxy becomes restrictive:
 non-allowlisted profile targeting is rejected, and persistent profile
-create/delete routes are blocked through the proxy.
+create, delete, and reset routes are blocked through the proxy.
 
 Disable it on the node if needed:
 

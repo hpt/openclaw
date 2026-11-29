@@ -5,11 +5,13 @@ import {
 } from "../../browser/control-service.js";
 import { applyBrowserProxyPaths, persistBrowserProxyFiles } from "../../browser/proxy-files.js";
 import {
+  isBrowserProfileResetRequest,
   isPersistentBrowserProfileMutation,
   resolveRequestedBrowserProfile,
 } from "../../browser/request-policy.js";
 import { createBrowserRouteDispatcher } from "../../browser/routes/dispatcher.js";
 import { loadConfig } from "../../config/config.js";
+import { ADMIN_SCOPE } from "../method-scopes.js";
 import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "../node-command-policy.js";
 import type { NodeSession } from "../node-registry.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
@@ -125,7 +127,7 @@ function applyProxyPaths(result: unknown, mapping: Map<string, string>) {
 }
 
 export const browserHandlers: GatewayRequestHandlers = {
-  "browser.request": async ({ params, respond, context }) => {
+  "browser.request": async ({ params, respond, context, client }) => {
     const typed = params as BrowserRequestParams;
     const methodRaw = typeof typed.method === "string" ? typed.method.trim().toUpperCase() : "";
     const path = typeof typed.path === "string" ? typed.path.trim() : "";
@@ -153,15 +155,23 @@ export const browserHandlers: GatewayRequestHandlers = {
       return;
     }
     if (isPersistentBrowserProfileMutation(methodRaw, path)) {
-      respond(
-        false,
-        undefined,
-        errorShape(
-          ErrorCodes.INVALID_REQUEST,
-          "browser.request cannot create or delete persistent browser profiles",
-        ),
-      );
-      return;
+      const scopes = Array.isArray(client?.connect?.scopes) ? client.connect.scopes : [];
+      // Reset is the same persistent-profile mutation as create/delete, but the
+      // local CLI connects with operator.admin and uses this route to recover
+      // a stuck managed profile. Write-scoped callers stay blocked.
+      const adminProfileReset =
+        scopes.includes(ADMIN_SCOPE) && isBrowserProfileResetRequest(methodRaw, path);
+      if (!adminProfileReset) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "browser.request cannot mutate persistent browser profiles",
+          ),
+        );
+        return;
+      }
     }
 
     const cfg = loadConfig();

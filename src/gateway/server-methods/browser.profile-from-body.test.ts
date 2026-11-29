@@ -42,14 +42,14 @@ function createContext() {
   };
 }
 
-async function runBrowserRequest(params: Record<string, unknown>) {
+async function runBrowserRequest(params: Record<string, unknown>, scopes?: string[]) {
   const respond = vi.fn();
   const nodeRegistry = createContext();
   await browserHandlers["browser.request"]({
     params,
     respond: respond as never,
     context: { nodeRegistry } as never,
-    client: null,
+    client: scopes ? ({ connect: { scopes } } as never) : null,
     req: { type: "req", id: "req-1", method: "browser.request" },
     isWebchatConnect: () => false,
   });
@@ -122,6 +122,16 @@ describe("browser.request profile selection", () => {
       path: "profiles/poc",
       body: undefined,
     },
+    {
+      method: "POST",
+      path: "/reset-profile",
+      body: { profile: "poc", name: "poc" },
+    },
+    {
+      method: "POST",
+      path: "reset-profile",
+      body: { profile: "poc", name: "poc" },
+    },
   ])("blocks persistent profile mutations for $method $path", async ({ method, path, body }) => {
     const { respond, nodeRegistry } = await runBrowserRequest({
       method,
@@ -134,7 +144,70 @@ describe("browser.request profile selection", () => {
       false,
       undefined,
       expect.objectContaining({
-        message: "browser.request cannot create or delete persistent browser profiles",
+        message: "browser.request cannot mutate persistent browser profiles",
+      }),
+    );
+  });
+
+  it("blocks profile reset for write-scoped callers", async () => {
+    const { respond, nodeRegistry } = await runBrowserRequest(
+      {
+        method: "POST",
+        path: "/reset-profile",
+        query: { profile: "openclaw" },
+      },
+      ["operator.write"],
+    );
+
+    expect(nodeRegistry.invoke).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        message: "browser.request cannot mutate persistent browser profiles",
+      }),
+    );
+  });
+
+  it("allows operator.admin to reset a profile", async () => {
+    const { respond, nodeRegistry } = await runBrowserRequest(
+      {
+        method: "POST",
+        path: "/reset-profile",
+        query: { profile: "openclaw" },
+      },
+      ["operator.admin"],
+    );
+
+    expect(nodeRegistry.invoke).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: "browser.proxy",
+        params: expect.objectContaining({
+          method: "POST",
+          path: "/reset-profile",
+        }),
+      }),
+    );
+    const call = respond.mock.calls[0] as RespondCall | undefined;
+    expect(call?.[0]).toBe(true);
+  });
+
+  it("still blocks profile create for operator.admin", async () => {
+    const { respond, nodeRegistry } = await runBrowserRequest(
+      {
+        method: "POST",
+        path: "/profiles/create",
+        body: { name: "poc" },
+      },
+      ["operator.admin"],
+    );
+
+    expect(nodeRegistry.invoke).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        message: "browser.request cannot mutate persistent browser profiles",
       }),
     );
   });
