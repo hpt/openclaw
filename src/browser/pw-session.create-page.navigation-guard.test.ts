@@ -42,6 +42,10 @@ function installBrowserMocks() {
     goto: pageGoto,
     title: pageTitle,
     url: pageUrl,
+    route: vi.fn(async () => {}),
+    unroute: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+    mainFrame: () => ({}),
   } as unknown as import("playwright-core").Page;
 
   const browser = {
