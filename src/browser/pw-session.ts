@@ -8,7 +8,7 @@ import type {
 } from "playwright-core";
 import { chromium } from "playwright-core";
 import { formatErrorMessage } from "../infra/errors.js";
-import type { SsrFPolicy } from "../infra/net/ssrf.js";
+import { SsrFBlockedError, type SsrFPolicy } from "../infra/net/ssrf.js";
 import { withNoProxyForCdpUrl } from "./cdp-proxy-bypass.js";
 import {
   appendCdpPath,
@@ -19,13 +19,18 @@ import {
 } from "./cdp.helpers.js";
 import { normalizeCdpWsUrl } from "./cdp.js";
 import { getChromeWebSocketUrl } from "./chrome.js";
-import { BrowserTabNotFoundError } from "./errors.js";
+import { BlockedBrowserTargetError, BrowserTabNotFoundError } from "./errors.js";
 import {
   assertBrowserNavigationAllowed,
-  assertBrowserNavigationRedirectChainAllowed,
-  assertBrowserNavigationResultAllowed,
+  InvalidBrowserNavigationUrlError,
   withBrowserNavigationPolicy,
 } from "./navigation-guard.js";
+import {
+  assertPageNavigationCompletedSafely,
+  clearBlockedBrowserTargets,
+  gotoPageWithNavigationGuard,
+  isBrowserTargetBlocked,
+} from "./pw-navigation-guard.js";
 import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
 
 export type BrowserConsoleMessage = {
@@ -503,15 +508,27 @@ export async function getPageForTargetId(opts: {
   }
   const first = pages[0];
   if (!opts.targetId) {
+    if (isBrowserTargetBlocked({ cdpUrl: opts.cdpUrl, page: first })) {
+      throw new BlockedBrowserTargetError();
+    }
     return first;
+  }
+  if (isBrowserTargetBlocked({ cdpUrl: opts.cdpUrl, targetId: opts.targetId })) {
+    throw new BlockedBrowserTargetError();
   }
   const found = await findPageByTargetId(browser, opts.targetId, opts.cdpUrl);
   if (!found) {
     // If Playwright only exposes a single Page, use it as a best-effort fallback.
     if (pages.length === 1) {
+      if (isBrowserTargetBlocked({ cdpUrl: opts.cdpUrl, page: first })) {
+        throw new BlockedBrowserTargetError();
+      }
       return first;
     }
     throw new BrowserTabNotFoundError();
+  }
+  if (isBrowserTargetBlocked({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page: found })) {
+    throw new BlockedBrowserTargetError();
   }
   return found;
 }
@@ -559,6 +576,7 @@ export async function closePlaywrightBrowserConnection(opts?: { cdpUrl?: string 
   const normalized = opts?.cdpUrl ? normalizeCdpUrl(opts.cdpUrl) : null;
 
   if (normalized) {
+    clearBlockedBrowserTargets(normalized);
     const cur = cachedByCdpUrl.get(normalized);
     cachedByCdpUrl.delete(normalized);
     connectingByCdpUrl.delete(normalized);
@@ -573,6 +591,7 @@ export async function closePlaywrightBrowserConnection(opts?: { cdpUrl?: string 
   }
 
   const connections = Array.from(cachedByCdpUrl.values());
+  clearBlockedBrowserTargets();
   cachedByCdpUrl.clear();
   connectingByCdpUrl.clear();
   for (const cur of connections) {
@@ -733,8 +752,11 @@ export async function listPagesViaPlaywright(opts: { cdpUrl: string }): Promise<
   }> = [];
 
   for (const page of pages) {
+    if (isBrowserTargetBlocked({ cdpUrl: opts.cdpUrl, page })) {
+      continue;
+    }
     const tid = await pageTargetId(page).catch(() => null);
-    if (tid) {
+    if (tid && !isBrowserTargetBlocked({ cdpUrl: opts.cdpUrl, targetId: tid, page })) {
       results.push({
         targetId: tid,
         title: await page.title().catch(() => ""),
@@ -776,17 +798,32 @@ export async function createPageViaPlaywright(opts: {
       url: targetUrl,
       ...navigationPolicy,
     });
-    const response = await page.goto(targetUrl, { timeout: 30_000 }).catch(() => {
-      // Navigation might fail for some URLs, but page is still created
-      return null;
-    });
-    await assertBrowserNavigationRedirectChainAllowed({
-      request: response?.request(),
-      ...navigationPolicy,
-    });
-    await assertBrowserNavigationResultAllowed({
-      url: page.url(),
-      ...navigationPolicy,
+    const createdTargetId = await pageTargetId(page).catch(() => null);
+    let response: Response | null = null;
+    try {
+      response = await gotoPageWithNavigationGuard({
+        cdpUrl: opts.cdpUrl,
+        page,
+        url: targetUrl,
+        timeoutMs: 30_000,
+        ssrfPolicy: opts.ssrfPolicy,
+        targetId: createdTargetId ?? undefined,
+      });
+    } catch (err) {
+      if (err instanceof SsrFBlockedError || err instanceof InvalidBrowserNavigationUrlError) {
+        throw err;
+      }
+      if (err instanceof BlockedBrowserTargetError) {
+        throw err;
+      }
+      // Navigation might fail for some URLs, but page is still created.
+    }
+    await assertPageNavigationCompletedSafely({
+      cdpUrl: opts.cdpUrl,
+      page,
+      response,
+      ssrfPolicy: opts.ssrfPolicy,
+      targetId: createdTargetId ?? undefined,
     });
   }
 

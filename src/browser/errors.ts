@@ -35,6 +35,15 @@ export class BrowserTabNotFoundError extends BrowserError {
   }
 }
 
+export class BlockedBrowserTargetError extends BrowserError {
+  constructor(
+    message = "Navigation blocked: browser target was closed by SSRF policy",
+    options?: ErrorOptions,
+  ) {
+    super(message, 400, options);
+  }
+}
+
 export class BrowserProfileNotFoundError extends BrowserError {
   constructor(message: string, options?: ErrorOptions) {
     super(message, 404, options);
