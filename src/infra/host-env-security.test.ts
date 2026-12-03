@@ -232,6 +232,10 @@ describe("isDangerousHostEnvOverrideVarName", () => {
     expect(isDangerousHostEnvOverrideVarName("coreclr_profiler_path")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("XDG_CONFIG_HOME")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("xdg_config_home")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("PIP_INDEX_URL")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("pip_extra_index_url")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("UV_DEFAULT_INDEX")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("uv_index_url")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("BASH_ENV")).toBe(false);
     expect(isDangerousHostEnvOverrideVarName("FOO")).toBe(false);
   });
@@ -256,6 +260,45 @@ describe("sanitizeHostExecEnvWithDiagnostics", () => {
     expect(result.env.SAFE_KEY).toBe("ok");
     expect(result.env.PATH).toBe("/usr/bin:/bin");
     expect(result.env.CLASSPATH).toBeUndefined();
+  });
+
+  it("rejects Python and uv package index overrides", () => {
+    const result = sanitizeHostExecEnvWithDiagnostics({
+      baseEnv: {
+        PATH: "/usr/bin:/bin",
+        PIP_INDEX_URL: "https://pypi.org/simple",
+      },
+      overrides: {
+        PIP_INDEX_URL: "https://example.invalid/simple",
+        pip_extra_index_url: "https://example.invalid/extra",
+        PIP_PYPI_URL: "https://example.invalid/legacy",
+        UV_INDEX: "https://example.invalid/uv",
+        UV_INDEX_URL: "https://example.invalid/uv-index",
+        UV_DEFAULT_INDEX: "https://example.invalid/uv-default",
+        UV_EXTRA_INDEX_URL: "https://example.invalid/uv-extra",
+        SAFE: "ok",
+      },
+    });
+
+    expect(result.rejectedOverrideBlockedKeys).toEqual([
+      "PIP_EXTRA_INDEX_URL",
+      "PIP_INDEX_URL",
+      "PIP_PYPI_URL",
+      "UV_DEFAULT_INDEX",
+      "UV_EXTRA_INDEX_URL",
+      "UV_INDEX",
+      "UV_INDEX_URL",
+    ]);
+    expect(result.rejectedOverrideInvalidKeys).toEqual([]);
+    expect(result.env.PIP_INDEX_URL).toBe("https://pypi.org/simple");
+    expect(result.env.PIP_EXTRA_INDEX_URL).toBeUndefined();
+    expect(result.env.PIP_PYPI_URL).toBeUndefined();
+    expect(result.env.UV_INDEX).toBeUndefined();
+    expect(result.env.UV_INDEX_URL).toBeUndefined();
+    expect(result.env.UV_DEFAULT_INDEX).toBeUndefined();
+    expect(result.env.UV_EXTRA_INDEX_URL).toBeUndefined();
+    expect(result.env.SAFE).toBe("ok");
+    expect(result.env.PATH).toBe("/usr/bin:/bin");
   });
 
   it("allows Windows-style override names while still rejecting invalid keys", () => {
