@@ -205,7 +205,10 @@ The Gateway treats these as **claims** and enforces server-side allowlists.
   role + scopes. It is returned in `hello-ok.auth.deviceToken` and should be
   persisted by the client for future connects.
 - Device tokens can be rotated/revoked via `device.token.rotate` and
-  `device.token.revoke` (requires `operator.pairing` scope).
+  `device.token.revoke` (requires `operator.pairing` scope). A paired device
+  session without `operator.admin` can rotate, revoke, or remove only its own
+  device. `operator.admin`, and shared-secret sessions that have no device id,
+  can still manage other paired devices.
 - Auth failures include `error.details.code` plus recovery hints:
   - `error.details.canRetryWithDeviceToken` (boolean)
   - `error.details.recommendedNextStep` (`retry_with_device_token`, `update_auth_configuration`, `update_auth_credentials`, `wait_then_retry`, `review_auth_configuration`)
