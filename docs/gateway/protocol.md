@@ -151,7 +151,8 @@ Common scopes:
 
 Method scope is only the first gate. Some slash commands reached through
 `chat.send` apply stricter command-level checks on top. For example, persistent
-`/config set` and `/config unset` writes require `operator.admin`.
+`/config set` and `/config unset` writes require `operator.admin`, and `/new`
+or `/reset` session rotation requires `operator.admin` for gateway clients.
 
 ### Caps/commands/permissions (node)
 

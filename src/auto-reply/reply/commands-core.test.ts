@@ -15,7 +15,7 @@ vi.mock("../../plugins/hook-runner-global.js", () => ({
     }) as unknown as HookRunner,
 }));
 
-const { emitResetCommandHooks } = await import("./commands-core.js");
+const { emitResetCommandHooks, handleCommands } = await import("./commands-core.js");
 
 describe("emitResetCommandHooks", () => {
   async function runBeforeResetContext(sessionKey?: string) {
@@ -84,5 +84,57 @@ describe("emitResetCommandHooks", () => {
       sessionId: "prev-session",
       workspaceDir: "/tmp/openclaw-workspace",
     });
+  });
+});
+
+describe("handleCommands reset scope", () => {
+  beforeEach(() => {
+    hookRunnerMocks.hasHooks.mockReset();
+    hookRunnerMocks.runBeforeReset.mockReset();
+    hookRunnerMocks.hasHooks.mockImplementation((hookName) => hookName === "before_reset");
+    hookRunnerMocks.runBeforeReset.mockResolvedValue(undefined);
+  });
+
+  function resetParams(scopes: string[] | undefined, provider = "webchat"): HandleCommandsParams {
+    return {
+      ctx: {
+        Provider: provider,
+        Surface: provider === "webchat" ? "telegram" : provider,
+        GatewayClientScopes: scopes,
+        CommandAuthorized: true,
+        Body: "/reset",
+        CommandBody: "/reset",
+      },
+      cfg: {},
+      command: {
+        surface: provider,
+        channel: provider,
+        ownerList: [],
+        senderIsOwner: false,
+        isAuthorizedSender: true,
+        rawBodyNormalized: "/reset",
+        commandBodyNormalized: "/reset",
+      },
+      directives: {} as HandleCommandsParams["directives"],
+      elevated: { enabled: false, allowed: false, failures: [] },
+      sessionKey: "agent:main:main",
+      workspaceDir: "/tmp/openclaw-workspace",
+      resolvedVerboseLevel: "off",
+      resolvedReasoningLevel: "off",
+      provider: "openai",
+      model: "gpt-5.4",
+      contextTokens: 1,
+      isGroup: false,
+      defaultGroupActivation: () => "mention",
+      resolveDefaultThinkingLevel: async () => undefined,
+    };
+  }
+
+  it("rejects internal /reset from operator.write before reset hooks run", async () => {
+    const result = await handleCommands(resetParams(["operator.write"]));
+
+    expect(result.shouldContinue).toBe(false);
+    expect(result.reply?.text).toContain("operator.admin");
+    expect(hookRunnerMocks.runBeforeReset).not.toHaveBeenCalled();
   });
 });
