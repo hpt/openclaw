@@ -12,6 +12,7 @@ import type {
   CommandHandlerResult,
   HandleCommandsParams,
 } from "./commands-types.js";
+import { isGatewayClientMissingResetAdminScope } from "./reset-authorization.js";
 
 let routeReplyRuntimePromise: Promise<typeof import("./route-reply.runtime.js")> | null = null;
 let commandHandlersRuntimePromise: Promise<typeof import("./commands-handlers.runtime.js")> | null =
@@ -166,6 +167,15 @@ export async function handleCommands(params: HandleCommandsParams): Promise<Comm
       `Ignoring /reset from unauthorized sender: ${params.command.senderId || "<unknown>"}`,
     );
     return { shouldContinue: false };
+  }
+  if (resetRequested && isGatewayClientMissingResetAdminScope(params.ctx)) {
+    logVerbose("Ignoring /reset from gateway client missing operator.admin");
+    return {
+      shouldContinue: false,
+      reply: {
+        text: "❌ /new and /reset require operator.admin for gateway clients.",
+      },
+    };
   }
 
   // Trigger internal hook for reset/new commands
