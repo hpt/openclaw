@@ -267,9 +267,9 @@ Custom profile example:
 }
 ```
 
-If you explicitly opt `jq` into `safeBins`, OpenClaw still rejects the `env` builtin in safe-bin
-mode so `jq -n env` cannot dump the host process environment without an explicit allowlist path
-or approval prompt.
+If you explicitly opt `jq` into `safeBins`, OpenClaw still rejects the `env` builtin and the
+`$ENV` variable in safe-bin mode so a filter cannot dump the host process environment without
+an explicit allowlist path or approval prompt.
 
 ## Control UI editing
 
