@@ -114,6 +114,7 @@ import { startGatewaySidecars } from "./server-startup.js";
 import { startGatewayTailscaleExposure } from "./server-tailscale.js";
 import { createWizardSessionTracker } from "./server-wizard-sessions.js";
 import { attachGatewayWsHandlers } from "./server-ws-runtime.js";
+import { disconnectClientsForDevice as closeClientsForDevice } from "./server/disconnect-device-clients.js";
 import {
   getHealthCache,
   getHealthVersion,
@@ -1094,6 +1095,9 @@ export async function startGatewayServer(
         }
       }
       return false;
+    },
+    disconnectClientsForDevice: (deviceId, opts) => {
+      closeClientsForDevice(clients, deviceId, opts);
     },
     nodeRegistry,
     agentRunSeq,
