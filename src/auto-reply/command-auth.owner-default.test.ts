@@ -136,4 +136,54 @@ describe("senderIsOwner only reflects explicit owner authorization", () => {
 
     expect(auth.senderIsOwner).toBe(true);
   });
+
+  it("suppresses inherited owner status when the context forbids it", () => {
+    const ownerCfg = {
+      channels: { discord: {} },
+      commands: { ownerAllowFrom: ["456"] },
+    } as OpenClawConfig;
+    const wildcardCfg = {
+      channels: { discord: {} },
+      commands: { ownerAllowFrom: ["*"] },
+    } as OpenClawConfig;
+
+    const matchedOwner = resolveCommandAuthorization({
+      ctx: {
+        Provider: "exec-event",
+        Surface: "discord",
+        OriginatingChannel: "discord",
+        From: "discord:456",
+        To: "discord:456",
+        SenderId: "456",
+        ForceSenderIsOwnerFalse: true,
+      } as MsgContext,
+      cfg: ownerCfg,
+      commandAuthorized: true,
+    });
+    const wildcardOwner = resolveCommandAuthorization({
+      ctx: {
+        Provider: "exec-event",
+        Surface: "discord",
+        From: "discord:anyone",
+        SenderId: "anyone",
+        ForceSenderIsOwnerFalse: true,
+      } as MsgContext,
+      cfg: wildcardCfg,
+      commandAuthorized: true,
+    });
+    const adminScope = resolveCommandAuthorization({
+      ctx: {
+        Provider: "webchat",
+        Surface: "webchat",
+        GatewayClientScopes: ["operator.admin"],
+        ForceSenderIsOwnerFalse: true,
+      } as MsgContext,
+      cfg: {} as OpenClawConfig,
+      commandAuthorized: true,
+    });
+
+    expect(matchedOwner.senderIsOwner).toBe(false);
+    expect(wildcardOwner.senderIsOwner).toBe(false);
+    expect(adminScope.senderIsOwner).toBe(false);
+  });
 });
