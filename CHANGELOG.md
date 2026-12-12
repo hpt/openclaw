@@ -6,6 +6,8 @@ Docs: https://docs.openclaw.ai
 
 ### Breaking
 
+- Gateway/nodes: device pairing no longer enables node commands. `system.run` and other node commands stay unavailable until that node is approved with `node.pair.approve`.
+
 ### Changes
 
 - Control UI/markdown preview: restyle the agent workspace file preview dialog with a frosted backdrop, sized panel, and styled header, and integrate `@create-markdown/preview` v2 system theme for rich markdown rendering (headings, tables, code blocks, callouts, blockquotes) that auto-adapts to the app's light/dark design tokens. (#53411) Thanks @BunsDev.
@@ -43,6 +45,7 @@ Docs: https://docs.openclaw.ai
 - Gateway/ports: parse Docker Compose-style `OPENCLAW_GATEWAY_PORT` host publish values correctly without reviving the legacy `CLAWDBOT_GATEWAY_PORT` override. (#44083) Thanks @bebule.
 - Feishu/MSTeams message tool: keep provider-native `card` payloads optional in merged tool schemas so media-only sends stop failing validation before channel runtime dispatch. (#53715) Thanks @lndyzwdxhs.
 - Feishu/startup: keep `requireMention` enforcement strict when bot identity startup probes fail, raise the startup bot-info timeout to 30s, and add cancellable background identity recovery so mention-gated groups recover without noisy fallback. (#43788) Thanks @lefarcen.
+- Gateway/nodes: require an approved node pairing record before advertising or invoking node commands, so a device-paired Linux, macOS, or Windows node can no longer receive `system.run` without an explicit node command approval. Pending requests record only platform-allowlisted commands.
 
 ## 2026.3.23
 
