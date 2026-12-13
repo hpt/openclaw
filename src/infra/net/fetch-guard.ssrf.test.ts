@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchWithSsrFGuard, GUARDED_FETCH_MODE } from "./fetch-guard.js";
 
-function redirectResponse(location: string): Response {
+function redirectResponse(location: string, status = 302): Response {
   return new Response(null, {
-    status: 302,
+    status,
     headers: { location },
   });
 }
@@ -262,6 +262,132 @@ describe("fetchWithSsrFGuard hardening", () => {
 
     const headers = getSecondRequestHeaders(fetchImpl);
     expect(headers.get("authorization")).toBe("Bearer secret");
+    await result.release();
+  });
+
+  it.each([
+    { status: 301, method: "POST", expectedMethod: "GET" },
+    { status: 302, method: "POST", expectedMethod: "GET" },
+    { status: 303, method: "PATCH", expectedMethod: "GET" },
+    { status: 307, method: "POST", expectedMethod: "POST" },
+    { status: 308, method: "PUT", expectedMethod: "PUT" },
+  ])(
+    "drops unsafe bodies on cross-origin $status $method redirects",
+    async ({ status, method, expectedMethod }) => {
+      const lookupFn = createPublicLookup();
+      const body = JSON.stringify({ secret: "payload" });
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValueOnce(redirectResponse("https://cdn.example.com/asset", status))
+        .mockResolvedValueOnce(okResponse());
+
+      const result = await fetchWithSsrFGuard({
+        url: "https://api.example.com/start",
+        fetchImpl,
+        lookupFn,
+        init: {
+          method,
+          body,
+          headers: {
+            Authorization: "Bearer secret",
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+        },
+      });
+
+      const [, firstInit] = fetchImpl.mock.calls[0] as [string, RequestInit];
+      expect(firstInit.body).toBe(body);
+      const [secondUrl, secondInit] = fetchImpl.mock.calls[1] as [string, RequestInit];
+      expect(secondUrl).toBe("https://cdn.example.com/asset");
+      expect(secondInit.method).toBe(expectedMethod);
+      expect(secondInit.body).toBeUndefined();
+      const headers = new Headers(secondInit.headers);
+      expect(headers.get("authorization")).toBeNull();
+      expect(headers.get("content-type")).toBeNull();
+      expect(headers.get("accept")).toBe("application/json");
+      await result.release();
+    },
+  );
+
+  it("keeps a same-origin 307 POST body", async () => {
+    const lookupFn = createPublicLookup();
+    const body = JSON.stringify({ secret: "payload" });
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(redirectResponse("/next", 307))
+      .mockResolvedValueOnce(okResponse());
+
+    const result = await fetchWithSsrFGuard({
+      url: "https://api.example.com/start",
+      fetchImpl,
+      lookupFn,
+      init: {
+        method: "POST",
+        body,
+        headers: {
+          Authorization: "Bearer secret",
+          "Content-Type": "application/json",
+        },
+      },
+    });
+
+    const [secondUrl, secondInit] = fetchImpl.mock.calls[1] as [string, RequestInit];
+    expect(secondUrl).toBe("https://api.example.com/next");
+    expect(secondInit.method).toBe("POST");
+    expect(secondInit.body).toBe(body);
+    const headers = new Headers(secondInit.headers);
+    expect(headers.get("authorization")).toBe("Bearer secret");
+    expect(headers.get("content-type")).toBe("application/json");
+    await result.release();
+  });
+
+  it("rewrites a same-origin 302 POST to GET and drops the body", async () => {
+    const lookupFn = createPublicLookup();
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(redirectResponse("/next", 302))
+      .mockResolvedValueOnce(okResponse());
+
+    const result = await fetchWithSsrFGuard({
+      url: "https://api.example.com/start",
+      fetchImpl,
+      lookupFn,
+      init: {
+        method: "POST",
+        body: JSON.stringify({ secret: "payload" }),
+        headers: {
+          Authorization: "Bearer secret",
+          "Content-Type": "application/json",
+        },
+      },
+    });
+
+    const [, secondInit] = fetchImpl.mock.calls[1] as [string, RequestInit];
+    expect(secondInit.method).toBe("GET");
+    expect(secondInit.body).toBeUndefined();
+    const headers = new Headers(secondInit.headers);
+    expect(headers.get("authorization")).toBe("Bearer secret");
+    expect(headers.get("content-type")).toBeNull();
+    await result.release();
+  });
+
+  it("preserves HEAD across a cross-origin 303 redirect", async () => {
+    const lookupFn = createPublicLookup();
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(redirectResponse("https://cdn.example.com/asset", 303))
+      .mockResolvedValueOnce(okResponse());
+
+    const result = await fetchWithSsrFGuard({
+      url: "https://api.example.com/start",
+      fetchImpl,
+      lookupFn,
+      init: { method: "HEAD" },
+    });
+
+    const [, secondInit] = fetchImpl.mock.calls[1] as [string, RequestInit];
+    expect(secondInit.method).toBe("HEAD");
     await result.release();
   });
 

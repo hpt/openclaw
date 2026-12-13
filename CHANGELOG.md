@@ -43,6 +43,7 @@ Docs: https://docs.openclaw.ai
 - Gateway/ports: parse Docker Compose-style `OPENCLAW_GATEWAY_PORT` host publish values correctly without reviving the legacy `CLAWDBOT_GATEWAY_PORT` override. (#44083) Thanks @bebule.
 - Feishu/MSTeams message tool: keep provider-native `card` payloads optional in merged tool schemas so media-only sends stop failing validation before channel runtime dispatch. (#53715) Thanks @lndyzwdxhs.
 - Feishu/startup: keep `requireMention` enforcement strict when bot identity startup probes fail, raise the startup bot-info timeout to 30s, and add cancellable background identity recovery so mention-gated groups recover without noisy fallback. (#43788) Thanks @lefarcen.
+- Security/fetch: stop guarded fetches from replaying POST, PUT, and other unsafe request bodies across cross-origin redirects, and apply standard 301/302/303 method downgrades, so cron webhook payloads and provider request bodies are not sent to the redirect target. (GHSA-qx8j-g322-qj6m)
 
 ## 2026.3.23
 
