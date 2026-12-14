@@ -250,7 +250,6 @@ async function dispatchGatewayMethod<T>(
   params: Record<string, unknown>,
   options?: {
     allowSyntheticModelOverride?: boolean;
-    syntheticScopes?: string[];
   },
 ): Promise<T> {
   const scope = getPluginRuntimeGatewayRequestScope();
@@ -274,7 +273,6 @@ async function dispatchGatewayMethod<T>(
       scope?.client ??
       createSyntheticOperatorClient({
         allowModelOverride: options?.allowSyntheticModelOverride === true,
-        scopes: options?.syntheticScopes,
       }),
     isWebchatConnect,
     respond: (ok, payload, error) => {
@@ -369,16 +367,12 @@ function createGatewaySubagentRuntime(): PluginRuntime["subagent"] {
       return getSessionMessages(params);
     },
     async deleteSession(params) {
-      await dispatchGatewayMethod(
-        "sessions.delete",
-        {
-          key: params.sessionKey,
-          deleteTranscript: params.deleteTranscript ?? true,
-        },
-        {
-          syntheticScopes: [ADMIN_SCOPE],
-        },
-      );
+      // Bind deletion to the caller scope. A missing request client stays on
+      // the synthetic write scope and must not mint operator.admin.
+      await dispatchGatewayMethod("sessions.delete", {
+        key: params.sessionKey,
+        deleteTranscript: params.deleteTranscript ?? true,
+      });
     },
   };
 }
