@@ -4,7 +4,12 @@
 
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 
-export type SystemEvent = { text: string; ts: number; contextKey?: string | null };
+export type SystemEvent = {
+  text: string;
+  ts: number;
+  contextKey?: string | null;
+  trusted?: boolean;
+};
 
 const MAX_EVENTS = 20;
 
@@ -21,6 +26,7 @@ const queues = resolveGlobalMap<string, SessionQueue>(SYSTEM_EVENT_QUEUES_KEY);
 type SystemEventOptions = {
   sessionKey: string;
   contextKey?: string | null;
+  trusted?: boolean;
 };
 
 function requireSessionKey(key?: string | null): string {
@@ -87,6 +93,7 @@ export function enqueueSystemEvent(text: string, options: SystemEventOptions) {
     text: cleaned,
     ts: Date.now(),
     contextKey: normalizedContextKey,
+    trusted: options.trusted !== false,
   });
   if (entry.queue.length > MAX_EVENTS) {
     entry.queue.shift();
