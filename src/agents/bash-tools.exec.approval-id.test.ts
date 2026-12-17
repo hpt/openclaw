@@ -766,4 +766,156 @@ describe("exec approvals", () => {
       })
       .toBe(false);
   });
+
+  async function writeFullAskFallbackApprovals() {
+    await writeExecApprovalsConfig({
+      version: 1,
+      defaults: { security: "full", ask: "always", askFallback: "full" },
+      agents: {},
+    });
+  }
+
+  it("does not run gateway inline eval when strictInlineEval approval times out", async () => {
+    await writeFullAskFallbackApprovals();
+    vi.mocked(detectCommandObfuscation).mockReturnValue({
+      detected: false,
+      reasons: [],
+      matchedPatterns: [],
+    });
+
+    const followups: string[] = [];
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-inline-"));
+    const markerPath = path.join(tempDir, "ran.txt");
+    vi.mocked(callGatewayTool).mockImplementation(async (method, _opts, params) => {
+      if (method === "exec.approval.request") {
+        return acceptedApprovalResponse(params);
+      }
+      if (method === "exec.approval.waitDecision") {
+        return { decision: null };
+      }
+      if (method === "agent") {
+        const message = (params as { message?: string }).message;
+        if (typeof message === "string") {
+          followups.push(message);
+        }
+        return { status: "ok" };
+      }
+      return { ok: true };
+    });
+
+    const command = `node -e "require('fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran')"`;
+    const tool = createExecTool({
+      host: "gateway",
+      ask: "always",
+      security: "full",
+      strictInlineEval: true,
+      approvalRunningNoticeMs: 0,
+      sessionKey: "agent:main:main",
+    });
+
+    const result = await tool.execute("call-inline-gw", { command });
+    expect(result.details.status).toBe("approval-pending");
+    await expect
+      .poll(() => followups.find((message) => message.includes("Exec denied")))
+      .toContain("approval-timeout (strict-inline-eval)");
+    await expect(fs.access(markerPath)).rejects.toThrow();
+  });
+
+  it("does not forward node inline eval when strictInlineEval approval times out", async () => {
+    await writeFullAskFallbackApprovals();
+    vi.mocked(detectCommandObfuscation).mockReturnValue({
+      detected: false,
+      reasons: [],
+      matchedPatterns: [],
+    });
+
+    const followups: string[] = [];
+    const systemRuns: Array<Record<string, unknown>> = [];
+    vi.mocked(callGatewayTool).mockImplementation(async (method, _opts, params) => {
+      if (method === "exec.approval.request") {
+        return acceptedApprovalResponse(params);
+      }
+      if (method === "exec.approval.waitDecision") {
+        return { decision: null };
+      }
+      if (method === "agent") {
+        const message = (params as { message?: string }).message;
+        if (typeof message === "string") {
+          followups.push(message);
+        }
+        return { status: "ok" };
+      }
+      if (method === "node.invoke") {
+        const invoke = params as { command?: string; params?: Record<string, unknown> };
+        if (invoke.command === "system.run.prepare") {
+          return buildPreparedSystemRunPayload(params);
+        }
+        if (invoke.command === "system.run") {
+          systemRuns.push(invoke.params ?? {});
+          return { payload: { success: true, stdout: "should-not-run" } };
+        }
+      }
+      return { ok: true };
+    });
+
+    const tool = createExecTool({
+      host: "node",
+      ask: "always",
+      security: "full",
+      strictInlineEval: true,
+      approvalRunningNoticeMs: 0,
+      sessionKey: "agent:main:main",
+    });
+
+    const result = await tool.execute("call-inline-node", {
+      command: "node -e \"process.stdout.write('should-not-run')\"",
+    });
+    expect(result.details.status).toBe("approval-pending");
+    await expect
+      .poll(() => followups.find((message) => message.includes("Exec denied")))
+      .toContain("approval-timeout (strict-inline-eval)");
+    expect(systemRuns).toEqual([]);
+  });
+
+  it("still runs ordinary gateway commands when askFallback full times out", async () => {
+    await writeFullAskFallbackApprovals();
+    vi.mocked(detectCommandObfuscation).mockReturnValue({
+      detected: false,
+      reasons: [],
+      matchedPatterns: [],
+    });
+
+    const followups: string[] = [];
+    vi.mocked(callGatewayTool).mockImplementation(async (method, _opts, params) => {
+      if (method === "exec.approval.request") {
+        return acceptedApprovalResponse(params);
+      }
+      if (method === "exec.approval.waitDecision") {
+        return { decision: null };
+      }
+      if (method === "agent") {
+        const message = (params as { message?: string }).message;
+        if (typeof message === "string") {
+          followups.push(message);
+        }
+        return { status: "ok" };
+      }
+      return { ok: true };
+    });
+
+    const tool = createExecTool({
+      host: "gateway",
+      ask: "always",
+      security: "full",
+      strictInlineEval: true,
+      approvalRunningNoticeMs: 0,
+      sessionKey: "agent:main:main",
+    });
+
+    const result = await tool.execute("call-fallback-ok", { command: "echo strict-inline-ok" });
+    expect(result.details.status).toBe("approval-pending");
+    await expect
+      .poll(() => followups.find((message) => message.includes("Exec finished")))
+      .toContain("strict-inline-ok");
+  });
 });

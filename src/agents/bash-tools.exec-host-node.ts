@@ -315,6 +315,14 @@ export async function executeNodeHostCommand(
         approvalDecision = "allow-always";
       }
 
+      // The node trusts approved=true and skips its own strictInlineEval deny.
+      // A timeout fallback must not mint that approval.
+      if (baseDecision.timedOut && inlineEvalHit !== null && approvedByAsk) {
+        approvedByAsk = false;
+        approvalDecision = null;
+        deniedReason = "approval-timeout (strict-inline-eval)";
+      }
+
       if (deniedReason) {
         await execHostShared.sendExecApprovalFollowupResult(
           followupTarget,
