@@ -270,6 +270,13 @@ export async function processGatewayAllowlist(
         }
       }
 
+      // strictInlineEval means an approver must decide. askFallback=full and
+      // allowlist-satisfied timeouts must not execute python -c / node -e.
+      if (baseDecision.timedOut && requiresInlineEvalApproval && approvedByAsk) {
+        approvedByAsk = false;
+        deniedReason = "approval-timeout (strict-inline-eval)";
+      }
+
       if (hostSecurity === "allowlist" && (!analysisOk || !allowlistSatisfied) && !approvedByAsk) {
         deniedReason = deniedReason ?? "allowlist-miss";
       }
