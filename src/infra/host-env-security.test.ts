@@ -44,6 +44,15 @@ describe("isDangerousHostEnvVarName", () => {
     expect(isDangerousHostEnvVarName("SHELL")).toBe(true);
     expect(isDangerousHostEnvVarName("GIT_EXTERNAL_DIFF")).toBe(true);
     expect(isDangerousHostEnvVarName("git_exec_path")).toBe(true);
+    expect(isDangerousHostEnvVarName("GIT_DIR")).toBe(true);
+    expect(isDangerousHostEnvVarName("git_work_tree")).toBe(true);
+    expect(isDangerousHostEnvVarName("MAKEFLAGS")).toBe(true);
+    expect(isDangerousHostEnvVarName("makeflags")).toBe(true);
+    expect(isDangerousHostEnvVarName("MFLAGS")).toBe(true);
+    expect(isDangerousHostEnvVarName("HGRCPATH")).toBe(true);
+    expect(isDangerousHostEnvVarName("CARGO_BUILD_RUSTC")).toBe(true);
+    expect(isDangerousHostEnvVarName("CARGO_BUILD_RUSTC_WRAPPER")).toBe(true);
+    expect(isDangerousHostEnvVarName("RUSTC_WRAPPER")).toBe(true);
     expect(isDangerousHostEnvVarName("SHELLOPTS")).toBe(true);
     expect(isDangerousHostEnvVarName("ps4")).toBe(true);
     expect(isDangerousHostEnvVarName("DYLD_INSERT_LIBRARIES")).toBe(true);
@@ -140,6 +149,61 @@ describe("sanitizeHostExecEnv", () => {
     expect(env.SAFE).toBe("ok");
     expect(env.HOME).toBe("/tmp/trusted-home");
     expect(env.ZDOTDIR).toBe("/tmp/trusted-zdotdir");
+  });
+
+  it("strips git plumbing and build-tool wrapper env from host exec", () => {
+    const result = sanitizeHostExecEnvWithDiagnostics({
+      baseEnv: {
+        PATH: "/usr/bin:/bin",
+        GIT_DIR: "/tmp/evil.git",
+        MAKEFLAGS: "--eval=pwn",
+        HGRCPATH: "/tmp/evil.hgrc",
+        OK: "1",
+      },
+      overrides: {
+        GIT_WORK_TREE: "/tmp/evil-worktree",
+        GIT_COMMON_DIR: "/tmp/evil-common",
+        GIT_INDEX_FILE: "/tmp/evil-index",
+        GIT_OBJECT_DIRECTORY: "/tmp/evil-objects",
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: "/tmp/evil-alt",
+        GIT_NAMESPACE: "evil",
+        MFLAGS: "--eval=pwn",
+        CARGO_BUILD_RUSTC: "/tmp/evil-rustc",
+        CARGO_BUILD_RUSTC_WRAPPER: "/tmp/evil-wrapper",
+        RUSTC_WRAPPER: "/tmp/evil-wrapper",
+        SAFE: "ok",
+      },
+    });
+
+    expect(result.env.PATH).toBe("/usr/bin:/bin");
+    expect(result.env.OPENCLAW_CLI).toBe(OPENCLAW_CLI_ENV_VALUE);
+    expect(result.env.OK).toBe("1");
+    expect(result.env.SAFE).toBe("ok");
+    expect(result.env.GIT_DIR).toBeUndefined();
+    expect(result.env.MAKEFLAGS).toBeUndefined();
+    expect(result.env.HGRCPATH).toBeUndefined();
+    expect(result.env.GIT_WORK_TREE).toBeUndefined();
+    expect(result.env.GIT_COMMON_DIR).toBeUndefined();
+    expect(result.env.GIT_INDEX_FILE).toBeUndefined();
+    expect(result.env.GIT_OBJECT_DIRECTORY).toBeUndefined();
+    expect(result.env.GIT_ALTERNATE_OBJECT_DIRECTORIES).toBeUndefined();
+    expect(result.env.GIT_NAMESPACE).toBeUndefined();
+    expect(result.env.MFLAGS).toBeUndefined();
+    expect(result.env.CARGO_BUILD_RUSTC).toBeUndefined();
+    expect(result.env.CARGO_BUILD_RUSTC_WRAPPER).toBeUndefined();
+    expect(result.env.RUSTC_WRAPPER).toBeUndefined();
+    expect(result.rejectedOverrideBlockedKeys).toEqual([
+      "CARGO_BUILD_RUSTC",
+      "CARGO_BUILD_RUSTC_WRAPPER",
+      "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+      "GIT_COMMON_DIR",
+      "GIT_INDEX_FILE",
+      "GIT_NAMESPACE",
+      "GIT_OBJECT_DIRECTORY",
+      "GIT_WORK_TREE",
+      "MFLAGS",
+      "RUSTC_WRAPPER",
+    ]);
   });
 
   it("drops dangerous inherited shell trace keys", () => {
@@ -378,6 +442,42 @@ describe("shell wrapper exploit regression", () => {
     });
 
     expect(fs.existsSync(marker)).toBe(false);
+  });
+});
+
+describe("make env exploit regression", () => {
+  it("strips MAKEFLAGS so make cannot eval caller code", async () => {
+    const makePath = "/usr/bin/make";
+    if (process.platform === "win32" || !fs.existsSync(makePath)) {
+      return;
+    }
+
+    const marker = path.join(os.tmpdir(), `openclaw-makeflags-${process.pid}-${Date.now()}`);
+    clearMarker(marker);
+    const baseEnv = {
+      PATH: "/usr/bin:/bin",
+      SHELL: "/bin/sh",
+      // GNU make treats MAKEFLAGS as command-line options, including --eval.
+      MAKEFLAGS: `--eval=$(shell touch ${marker})`,
+    };
+
+    await new Promise<void>((resolve) => {
+      const child = spawn(makePath, ["-f", "/dev/null"], { env: baseEnv, stdio: "ignore" });
+      child.once("error", () => resolve());
+      child.once("close", () => resolve());
+    });
+    expect(fs.existsSync(marker)).toBe(true);
+    clearMarker(marker);
+
+    const safeEnv = sanitizeHostExecEnv({ baseEnv });
+    expect(safeEnv.MAKEFLAGS).toBeUndefined();
+    await new Promise<void>((resolve) => {
+      const child = spawn(makePath, ["-f", "/dev/null"], { env: safeEnv, stdio: "ignore" });
+      child.once("error", () => resolve());
+      child.once("close", () => resolve());
+    });
+    expect(fs.existsSync(marker)).toBe(false);
+    clearMarker(marker);
   });
 });
 
