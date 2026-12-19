@@ -43,6 +43,7 @@ Docs: https://docs.openclaw.ai
 - Gateway/ports: parse Docker Compose-style `OPENCLAW_GATEWAY_PORT` host publish values correctly without reviving the legacy `CLAWDBOT_GATEWAY_PORT` override. (#44083) Thanks @bebule.
 - Feishu/MSTeams message tool: keep provider-native `card` payloads optional in merged tool schemas so media-only sends stop failing validation before channel runtime dispatch. (#53715) Thanks @lndyzwdxhs.
 - Feishu/startup: keep `requireMention` enforcement strict when bot identity startup probes fail, raise the startup bot-info timeout to 30s, and add cancellable background identity recovery so mention-gated groups recover without noisy fallback. (#43788) Thanks @lefarcen.
+- Security/exec approvals: refuse allow-always persistence for shell positional carriers (`$0 "$@"`) when the carried executable is a dispatch wrapper or another shell, so approving a benign `env` or `bash` carrier cannot later authorize a different command through that same wrapper. Thanks @nexrin.
 
 ## 2026.3.23
 
