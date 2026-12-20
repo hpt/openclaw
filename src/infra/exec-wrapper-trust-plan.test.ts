@@ -18,6 +18,34 @@ describe("resolveExecWrapperTrustPlan", () => {
     });
   });
 
+  test("unwraps script wrappers before evaluating nested shell payloads", () => {
+    if (process.platform !== "darwin" && process.platform !== "freebsd") {
+      return;
+    }
+    expect(
+      resolveExecWrapperTrustPlan(["/usr/bin/script", "-q", "/dev/null", "sh", "-lc", "echo hi"]),
+    ).toEqual({
+      argv: ["sh", "-lc", "echo hi"],
+      policyArgv: ["sh", "-lc", "echo hi"],
+      wrapperChain: ["script"],
+      policyBlocked: false,
+      shellWrapperExecutable: true,
+      shellInlineCommand: "echo hi",
+    });
+  });
+
+  test("fails closed for script invocations whose command cannot be identified", () => {
+    expect(resolveExecWrapperTrustPlan(["script", "-q", "-c", "id"])).toEqual({
+      argv: ["script", "-q", "-c", "id"],
+      policyArgv: ["script", "-q", "-c", "id"],
+      wrapperChain: [],
+      policyBlocked: true,
+      blockedWrapper: "script",
+      shellWrapperExecutable: false,
+      shellInlineCommand: null,
+    });
+  });
+
   test("fails closed for unsupported shell multiplexer applets", () => {
     expect(resolveExecWrapperTrustPlan(["busybox", "sed", "-n", "1p"])).toEqual({
       argv: ["busybox", "sed", "-n", "1p"],
