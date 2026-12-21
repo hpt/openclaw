@@ -15,6 +15,10 @@ import { formatError } from "../server-utils.js";
 import { logWs } from "../ws-log.js";
 import { getHealthVersion, incrementPresenceVersion } from "./health-state.js";
 import { broadcastPresenceSnapshot } from "./presence-events.js";
+import type {
+  UpgradeBudgetSocketState,
+  UpgradeConnectionBudget,
+} from "./upgrade-connection-budget.js";
 import {
   attachGatewayWsMessageHandler,
   type WsOriginCheckMetrics,
@@ -61,6 +65,7 @@ const sanitizeLogValue = (value: string | undefined): string | undefined => {
 export type GatewayWsSharedHandlerParams = {
   wss: WebSocketServer;
   clients: Set<GatewayWsClient>;
+  upgradeConnectionBudget: UpgradeConnectionBudget;
   port: number;
   gatewayHost?: string;
   canvasHostEnabled: boolean;
@@ -94,6 +99,7 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
   const {
     wss,
     clients,
+    upgradeConnectionBudget,
     port,
     gatewayHost,
     canvasHostEnabled,
@@ -119,6 +125,20 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
     const connId = randomUUID();
     const remoteAddr = (socket as WebSocket & { _socket?: { remoteAddress?: string } })._socket
       ?.remoteAddress;
+    const budgetSocket = socket as WebSocket & UpgradeBudgetSocketState;
+    const tracksUpgradeBudget = Object.prototype.hasOwnProperty.call(
+      budgetSocket,
+      "__openclawPreauthBudgetKey",
+    );
+    const upgradeBudgetKey = budgetSocket.__openclawPreauthBudgetKey;
+    let holdsUpgradeBudget = tracksUpgradeBudget;
+    const releaseUpgradeBudget = () => {
+      if (!holdsUpgradeBudget) {
+        return;
+      }
+      holdsUpgradeBudget = false;
+      upgradeConnectionBudget.release(upgradeBudgetKey);
+    };
     const headerValue = (value: string | string[] | undefined) =>
       Array.isArray(value) ? value[0] : value;
     const requestHost = headerValue(upgradeReq.headers.host);
@@ -184,6 +204,7 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
       }
       closed = true;
       clearTimeout(handshakeTimer);
+      releaseUpgradeBudget();
       if (client) {
         clients.delete(client);
       }
@@ -265,6 +286,12 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
       close();
     });
 
+    // Claim before this listener returns so the upgrade path drops its own
+    // socket-close release. The close handler above owns the slot from here.
+    if (tracksUpgradeBudget) {
+      budgetSocket.__openclawPreauthBudgetClaimed = true;
+    }
+
     const handshakeTimeoutMs = getHandshakeTimeoutMs();
     const handshakeTimer = setTimeout(() => {
       if (!client) {
@@ -302,6 +329,9 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
       clearHandshakeTimer: () => clearTimeout(handshakeTimer),
       getClient: () => client,
       setClient: (next) => {
+        // A completed handshake is an authenticated client. Free the pre-auth
+        // slot while the socket stays open.
+        releaseUpgradeBudget();
         client = next;
         clients.add(next);
       },

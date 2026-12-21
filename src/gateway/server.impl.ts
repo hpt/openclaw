@@ -681,6 +681,7 @@ export async function startGatewayServer(
     httpServers,
     httpBindHosts,
     wss,
+    upgradeConnectionBudget,
     clients,
     broadcast,
     broadcastToConnIds,
@@ -1134,6 +1135,7 @@ export async function startGatewayServer(
   attachGatewayWsHandlers({
     wss,
     clients,
+    upgradeConnectionBudget,
     port,
     gatewayHost: bindHost ?? undefined,
     canvasHostEnabled: Boolean(canvasHost),

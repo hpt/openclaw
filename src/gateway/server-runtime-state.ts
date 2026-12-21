@@ -43,6 +43,10 @@ import {
 } from "./server/plugins-http.js";
 import type { ReadinessChecker } from "./server/readiness.js";
 import type { GatewayTlsRuntime } from "./server/tls.js";
+import {
+  createUpgradeConnectionBudget,
+  type UpgradeConnectionBudget,
+} from "./server/upgrade-connection-budget.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
 export async function createGatewayRuntimeState(params: {
@@ -80,6 +84,7 @@ export async function createGatewayRuntimeState(params: {
   httpServers: HttpServer[];
   httpBindHosts: string[];
   wss: WebSocketServer;
+  upgradeConnectionBudget: UpgradeConnectionBudget;
   clients: Set<GatewayWsClient>;
   broadcast: GatewayBroadcastFn;
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
@@ -205,12 +210,14 @@ export async function createGatewayRuntimeState(params: {
       noServer: true,
       maxPayload: MAX_PREAUTH_PAYLOAD_BYTES,
     });
+    const upgradeConnectionBudget = createUpgradeConnectionBudget();
     for (const server of httpServers) {
       attachGatewayUpgradeHandler({
         httpServer: server,
         wss,
         canvasHost,
         clients,
+        upgradeConnectionBudget,
         resolvedAuth: params.resolvedAuth,
         rateLimiter: params.rateLimiter,
       });
@@ -235,6 +242,7 @@ export async function createGatewayRuntimeState(params: {
       httpServers,
       httpBindHosts,
       wss,
+      upgradeConnectionBudget,
       clients,
       broadcast,
       broadcastToConnIds,
