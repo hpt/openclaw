@@ -7,7 +7,7 @@ import {
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import type { TlsOptions } from "node:tls";
-import type { WebSocketServer } from "ws";
+import type { WebSocket, WebSocketServer } from "ws";
 import { handleSlackHttpRequest } from "../../extensions/slack/api.js";
 import { resolveAgentAvatar } from "../agents/identity-avatar.js";
 import { CANVAS_WS_PATH, handleA2uiHttpRequest } from "../canvas-host/a2ui.js";
@@ -73,6 +73,11 @@ import {
   type PluginRoutePathContext,
 } from "./server/plugins-http.js";
 import type { ReadinessChecker } from "./server/readiness.js";
+import {
+  createUpgradeConnectionBudget,
+  type UpgradeBudgetSocketState,
+  type UpgradeConnectionBudget,
+} from "./server/upgrade-connection-budget.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 import { handleSessionKillHttpRequest } from "./session-kill-http.js";
 import { handleSessionHistoryHttpRequest } from "./sessions-history-http.js";
@@ -1003,18 +1008,44 @@ export function createGatewayHttpServer(opts: {
   return httpServer;
 }
 
+function rejectUpgrade(
+  socket: { write: (chunk: string) => void; destroy: () => void },
+  statusCode: number,
+  statusText: string,
+  responseBody: string,
+): void {
+  socket.write(
+    `HTTP/1.1 ${statusCode} ${statusText}\r\n` +
+      "Connection: close\r\n" +
+      "Content-Type: text/plain; charset=utf-8\r\n" +
+      `Content-Length: ${Buffer.byteLength(responseBody, "utf8")}\r\n` +
+      "\r\n" +
+      responseBody,
+  );
+  socket.destroy();
+}
+
 export function attachGatewayUpgradeHandler(opts: {
   httpServer: HttpServer;
   wss: WebSocketServer;
   canvasHost: CanvasHostHandler | null;
   clients: Set<GatewayWsClient>;
+  /**
+   * Shared cap for sockets that have not finished the gateway handshake.
+   * Callers that omit it get an isolated default budget.
+   */
+  upgradeConnectionBudget?: UpgradeConnectionBudget;
   resolvedAuth: ResolvedGatewayAuth;
   /** Optional rate limiter for auth brute-force protection. */
   rateLimiter?: AuthRateLimiter;
 }) {
   const { httpServer, wss, canvasHost, clients, resolvedAuth, rateLimiter } = opts;
+  const upgradeConnectionBudget = opts.upgradeConnectionBudget ?? createUpgradeConnectionBudget();
   httpServer.on("upgrade", (req, socket, head) => {
     void (async () => {
+      const configSnapshot = loadConfig();
+      const trustedProxies = configSnapshot.gateway?.trustedProxies ?? [];
+      const allowRealIpFallback = configSnapshot.gateway?.allowRealIpFallback === true;
       const scopedCanvas = normalizeCanvasScopedUrl(req.url ?? "/");
       if (scopedCanvas.malformedScopedPath) {
         writeUpgradeAuthFailure(socket, { ok: false, reason: "unauthorized" });
@@ -1027,9 +1058,6 @@ export function attachGatewayUpgradeHandler(opts: {
       if (canvasHost) {
         const url = new URL(req.url ?? "/", "http://localhost");
         if (url.pathname === CANVAS_WS_PATH) {
-          const configSnapshot = loadConfig();
-          const trustedProxies = configSnapshot.gateway?.trustedProxies ?? [];
-          const allowRealIpFallback = configSnapshot.gateway?.allowRealIpFallback === true;
           const ok = await authorizeCanvasRequest({
             req,
             auth: resolvedAuth,
@@ -1050,9 +1078,44 @@ export function attachGatewayUpgradeHandler(opts: {
           return;
         }
       }
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        wss.emit("connection", ws, req);
-      });
+      // Reject before handleUpgrade when nothing will own the socket. Accepting
+      // it would still consume a file descriptor until the peer gives up.
+      if (wss.listenerCount("connection") === 0) {
+        rejectUpgrade(socket, 503, "Service Unavailable", "Gateway websocket handlers unavailable");
+        return;
+      }
+      const upgradeBudgetKey = resolveRequestClientIp(req, trustedProxies, allowRealIpFallback);
+      if (!upgradeConnectionBudget.acquire(upgradeBudgetKey)) {
+        rejectUpgrade(socket, 503, "Service Unavailable", "Too many unauthenticated sockets");
+        return;
+      }
+      let budgetTransferred = false;
+      const releaseUpgradeBudget = () => {
+        if (budgetTransferred) {
+          return;
+        }
+        budgetTransferred = true;
+        upgradeConnectionBudget.release(upgradeBudgetKey);
+      };
+      socket.once("close", releaseUpgradeBudget);
+      try {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          const budgetSocket = ws as WebSocket & UpgradeBudgetSocketState;
+          budgetSocket.__openclawPreauthBudgetKey = upgradeBudgetKey;
+          try {
+            wss.emit("connection", ws, req);
+          } finally {
+            if (budgetSocket.__openclawPreauthBudgetClaimed) {
+              budgetTransferred = true;
+              socket.off("close", releaseUpgradeBudget);
+            }
+          }
+        });
+      } catch {
+        socket.off("close", releaseUpgradeBudget);
+        releaseUpgradeBudget();
+        throw new Error("gateway websocket upgrade failed");
+      }
     })().catch(() => {
       socket.destroy();
     });
