@@ -90,6 +90,18 @@ function coerceQrSend(send: unknown): QrSendFn | undefined {
   return typeof send === "function" ? (send as QrSendFn) : undefined;
 }
 
+function canIssuePairingBootstrap(ctx: {
+  gatewayClientScopes?: string[];
+  senderIsOwner?: boolean;
+}): boolean {
+  const scopes = Array.isArray(ctx.gatewayClientScopes) ? ctx.gatewayClientScopes : null;
+  if (scopes) {
+    return scopes.includes("operator.pairing") || scopes.includes("operator.admin");
+  }
+  // External chat callers do not carry gateway scopes; require owner identity.
+  return ctx.senderIsOwner === true;
+}
+
 const QR_CHANNEL_SENDERS: Record<string, QrChannelSender> = {
   telegram: {
     resolveSend: (api) => coerceQrSend(api.runtime?.channel?.telegram?.sendMessageTelegram),
@@ -628,6 +640,12 @@ export default definePluginEntry({
               cleared.removed > 0
                 ? `Invalidated ${cleared.removed} unused setup code${cleared.removed === 1 ? "" : "s"}.`
                 : "No unused setup codes were active.",
+          };
+        }
+
+        if (!canIssuePairingBootstrap(ctx)) {
+          return {
+            text: "⚠️ This command requires owner access or operator.pairing.",
           };
         }
 

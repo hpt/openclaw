@@ -330,4 +330,26 @@ describe("registerPluginCommand", () => {
       }),
     );
   });
+
+  it("forwards senderIsOwner to plugin command handlers", async () => {
+    const handler = async (ctx: { senderIsOwner?: boolean }) => ({
+      text: String(ctx.senderIsOwner),
+    });
+    const result = await executePluginCommand({
+      command: {
+        name: "ownercheck",
+        description: "Owner check",
+        acceptsArgs: false,
+        handler,
+        pluginId: "demo-plugin",
+      },
+      channel: "telegram",
+      senderId: "123",
+      isAuthorizedSender: true,
+      senderIsOwner: false,
+      commandBody: "/ownercheck",
+      config: {} as never,
+    });
+    expect(result.text).toBe("false");
+  });
 });
