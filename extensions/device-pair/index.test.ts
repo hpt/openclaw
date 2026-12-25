@@ -122,6 +122,7 @@ function createCommandContext(params?: Partial<PluginCommandContext>): PluginCom
   return {
     channel: "webchat",
     isAuthorizedSender: true,
+    senderIsOwner: true,
     commandBody: "/pair qr",
     args: "qr",
     config: {},
@@ -382,6 +383,64 @@ describe("device-pair /pair qr", () => {
 
     expect(pluginApiMocks.clearDeviceBootstrapTokens).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ text: "Invalidated 2 unused setup codes." });
+  });
+
+  it("rejects setup-code issuance from authorized non-owner chat senders", async () => {
+    const command = registerPairCommand();
+    const result = await command.handler(
+      createCommandContext({
+        channel: "telegram",
+        senderId: "non-owner",
+        senderIsOwner: false,
+        args: undefined,
+        commandBody: "/pair",
+      }),
+    );
+
+    expect(pluginApiMocks.issueDeviceBootstrapToken).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      text: "⚠️ This command requires owner access or operator.pairing.",
+    });
+  });
+
+  it("rejects QR setup-code issuance from write-scoped gateway clients", async () => {
+    const command = registerPairCommand();
+    const result = await command.handler(
+      createCommandContext({
+        channel: "webchat",
+        senderIsOwner: false,
+        gatewayClientScopes: ["operator.write"],
+      }),
+    );
+
+    expect(pluginApiMocks.issueDeviceBootstrapToken).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      text: "⚠️ This command requires owner access or operator.pairing.",
+    });
+  });
+
+  it("allows setup-code issuance for owners and pairing-scoped gateway clients", async () => {
+    const command = registerPairCommand();
+    const ownerResult = await command.handler(
+      createCommandContext({
+        channel: "telegram",
+        senderId: "owner",
+        senderIsOwner: true,
+        args: undefined,
+        commandBody: "/pair",
+      }),
+    );
+    expect(requireText(ownerResult)).toContain("Setup code:");
+
+    const pairingResult = await command.handler(
+      createCommandContext({
+        channel: "webchat",
+        senderIsOwner: false,
+        gatewayClientScopes: ["operator.write", "operator.pairing"],
+      }),
+    );
+    expect(requireText(pairingResult)).toContain("QR");
+    expect(pluginApiMocks.issueDeviceBootstrapToken).toHaveBeenCalled();
   });
 });
 

@@ -1758,6 +1758,45 @@ describe("handleCommands plugin commands", () => {
     expect(commandResult.reply?.text).toBe("from plugin");
     clearPluginCommands();
   });
+
+  it("forwards senderIsOwner into plugin command context", async () => {
+    clearPluginCommands();
+    const handler = vi.fn(async (ctx: { senderIsOwner?: boolean }) => ({
+      text: `owner=${String(ctx.senderIsOwner)}`,
+    }));
+    const result = registerPluginCommand("test-plugin", {
+      name: "ownercheck",
+      description: "Owner check",
+      handler,
+    });
+    expect(result.ok).toBe(true);
+
+    const ownerCfg = {
+      commands: { text: true, ownerAllowFrom: ["123"] },
+      channels: { whatsapp: { allowFrom: ["*"] } },
+    } as OpenClawConfig;
+    const ownerParams = buildParams("/ownercheck", ownerCfg, {
+      SenderId: "123",
+      From: "123",
+    });
+    expect(ownerParams.command.senderIsOwner).toBe(true);
+    const ownerResult = await handleCommands(ownerParams);
+    expect(ownerResult.reply?.text).toBe("owner=true");
+
+    const nonOwnerCfg = {
+      commands: { text: true },
+      channels: { whatsapp: { allowFrom: ["*"] } },
+    } as OpenClawConfig;
+    const nonOwnerParams = buildParams("/ownercheck", nonOwnerCfg, {
+      SenderId: "999",
+      From: "999",
+    });
+    expect(nonOwnerParams.command.isAuthorizedSender).toBe(true);
+    expect(nonOwnerParams.command.senderIsOwner).toBe(false);
+    const nonOwnerResult = await handleCommands(nonOwnerParams);
+    expect(nonOwnerResult.reply?.text).toBe("owner=false");
+    clearPluginCommands();
+  });
 });
 
 describe("handleCommands identity", () => {
