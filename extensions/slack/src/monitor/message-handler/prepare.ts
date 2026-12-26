@@ -41,7 +41,7 @@ import {
   resolveSlackAllowListMatch,
   resolveSlackUserAllowed,
 } from "../allow-list.js";
-import { resolveSlackEffectiveAllowFrom } from "../auth.js";
+import { isSlackGroupDmSenderAllowed, resolveSlackEffectiveAllowFrom } from "../auth.js";
 import { resolveSlackChannelConfig } from "../channel-config.js";
 import { stripSlackMentionsForCommandDetection } from "../commands.js";
 import { normalizeSlackChannelType, type SlackMonitorContext } from "../context.js";
@@ -212,6 +212,13 @@ async function authorizeSlackInboundMessage(params: {
   const { allowFromLower } = await resolveSlackEffectiveAllowFrom(ctx, {
     includePairingStore: isDirectMessage,
   });
+
+  if (conversation.isGroupDm && message.user) {
+    if (!isSlackGroupDmSenderAllowed({ allowFrom: ctx.allowFrom, senderId: message.user })) {
+      logVerbose(`slack: drop group dm sender ${message.user} (not in explicit allowFrom)`);
+      return null;
+    }
+  }
 
   if (isDirectMessage) {
     const directUserId = message.user;

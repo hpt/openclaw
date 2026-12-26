@@ -15,7 +15,7 @@ import { chunkItems } from "openclaw/plugin-sdk/text-runtime";
 import type { ResolvedSlackAccount } from "../accounts.js";
 import { truncateSlackText } from "../truncate.js";
 import { resolveSlackAllowListMatch, resolveSlackUserAllowed } from "./allow-list.js";
-import { resolveSlackEffectiveAllowFrom } from "./auth.js";
+import { isSlackGroupDmSenderAllowed, resolveSlackEffectiveAllowFrom } from "./auth.js";
 import { resolveSlackChannelConfig, type SlackChannelConfigResolved } from "./channel-config.js";
 import { buildSlackSlashCommandMatcher, resolveSlackSlashCommandConfig } from "./commands.js";
 import type { SlackMonitorContext } from "./context.js";
@@ -350,6 +350,20 @@ export async function registerSlackMonitorSlashCommands(params: {
           includePairingStore: isDirectMessage,
         },
       );
+
+      if (
+        isGroupDm &&
+        !isSlackGroupDmSenderAllowed({
+          allowFrom: ctx.allowFrom,
+          senderId: command.user_id,
+        })
+      ) {
+        await respond({
+          text: "You are not authorized to use this command here.",
+          response_type: "ephemeral",
+        });
+        return;
+      }
 
       // Privileged command surface: compute CommandAuthorized, don't assume true.
       // Keep this aligned with the Slack message path (message-handler/prepare.ts).

@@ -151,6 +151,7 @@ For actions/directory reads, user token can be preferred when configured. For wr
     - `dm.allowFrom` (legacy)
     - `dm.groupEnabled` (group DMs default false)
     - `dm.groupChannels` (optional MPIM allowlist)
+    - Group DM / MPIM senders must be explicit Slack user IDs in `channels.slack.allowFrom`. Wildcards, pairing approvals, and display-name matching do not authorize MPDM senders.
 
     Multi-account precedence:
 
