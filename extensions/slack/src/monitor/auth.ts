@@ -3,6 +3,7 @@ import {
   allowListMatches,
   normalizeAllowList,
   normalizeAllowListLower,
+  normalizeSlackAllowOwnerEntry,
   resolveSlackUserAllowed,
 } from "./allow-list.js";
 import { resolveSlackChannelConfig } from "./channel-config.js";
@@ -149,6 +150,25 @@ export function isSlackSenderAllowListed(params: {
   );
 }
 
+export function isSlackGroupDmSenderAllowed(params: {
+  allowFrom: Array<string | number>;
+  senderId: string;
+}): boolean {
+  // MPDM senders are a group-DM trust boundary: only explicit Slack user IDs
+  // from allowFrom may authorize them. Pairing-store entries, wildcards, and
+  // display-name matching stay on the 1:1 DM path.
+  const sender = normalizeSlackAllowOwnerEntry(params.senderId);
+  if (!sender) {
+    return false;
+  }
+  for (const entry of params.allowFrom) {
+    if (normalizeSlackAllowOwnerEntry(String(entry)) === sender) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export type SlackSystemEventAuthResult = {
   allowed: boolean;
   reason?:
@@ -212,6 +232,22 @@ export async function authorizeSlackSystemEventSender(params: {
 
   const resolveAllowFromLower = async (includePairingStore = false) =>
     (await resolveSlackEffectiveAllowFrom(params.ctx, { includePairingStore })).allowFromLower;
+
+  if (channelType === "mpim") {
+    if (!isSlackGroupDmSenderAllowed({ allowFrom: params.ctx.allowFrom, senderId })) {
+      return {
+        allowed: false,
+        reason: "sender-not-allowlisted",
+        channelType,
+        channelName,
+      };
+    }
+    return {
+      allowed: true,
+      channelType,
+      channelName,
+    };
+  }
 
   if (channelType === "im") {
     if (!params.ctx.dmEnabled || params.ctx.dmPolicy === "disabled") {

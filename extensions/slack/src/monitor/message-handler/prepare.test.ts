@@ -570,6 +570,57 @@ describe("slack prepareSlackMessage inbound contract", () => {
     // MessageThreadId should be set for the reply
     expect(prepared!.ctxPayload.MessageThreadId).toBe("500.000");
   });
+
+  it("blocks MPIM group DM messages from senders outside explicit allowFrom", async () => {
+    const slackCtx = createInboundSlackCtx({
+      cfg: {
+        channels: { slack: { enabled: true } },
+      } as OpenClawConfig,
+    });
+    slackCtx.allowFrom = ["UOWNER"];
+    slackCtx.resolveChannelName = async () => ({ name: "group-dm", type: "mpim" });
+    slackCtx.resolveUserName = async () => ({ name: "Mallory" });
+
+    const prepared = await prepareSlackMessage({
+      ctx: slackCtx,
+      account: createSlackAccount(),
+      message: createSlackMessage({
+        channel: "G123",
+        channel_type: "mpim",
+        user: "UATTACKER",
+        text: "run tools",
+      }),
+      opts: { source: "message" },
+    });
+
+    expect(prepared).toBeNull();
+  });
+
+  it("allows MPIM group DM messages from senders in explicit allowFrom", async () => {
+    const slackCtx = createInboundSlackCtx({
+      cfg: {
+        channels: { slack: { enabled: true } },
+      } as OpenClawConfig,
+    });
+    slackCtx.allowFrom = ["UOWNER"];
+    slackCtx.resolveChannelName = async () => ({ name: "group-dm", type: "mpim" });
+    slackCtx.resolveUserName = async () => ({ name: "Owner" });
+
+    const prepared = await prepareSlackMessage({
+      ctx: slackCtx,
+      account: createSlackAccount(),
+      message: createSlackMessage({
+        channel: "G123",
+        channel_type: "mpim",
+        user: "UOWNER",
+        text: "hello",
+      }),
+      opts: { source: "message" },
+    });
+
+    expect(prepared).not.toBeNull();
+    expect(prepared?.ctxPayload.SenderId).toBe("UOWNER");
+  });
 });
 
 describe("prepareSlackMessage sender prefix", () => {

@@ -4,6 +4,8 @@ import type { SlackMonitorContext } from "./context.js";
 const readStoreAllowFromForDmPolicyMock = vi.hoisted(() => vi.fn());
 let clearSlackAllowFromCacheForTest: typeof import("./auth.js").clearSlackAllowFromCacheForTest;
 let resolveSlackEffectiveAllowFrom: typeof import("./auth.js").resolveSlackEffectiveAllowFrom;
+let authorizeSlackSystemEventSender: typeof import("./auth.js").authorizeSlackSystemEventSender;
+let isSlackGroupDmSenderAllowed: typeof import("./auth.js").isSlackGroupDmSenderAllowed;
 
 vi.mock("openclaw/plugin-sdk/security-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/security-runtime")>();
@@ -22,13 +24,17 @@ function makeSlackCtx(allowFrom: string[]): SlackMonitorContext {
   } as unknown as SlackMonitorContext;
 }
 
+beforeAll(async () => {
+  ({
+    clearSlackAllowFromCacheForTest,
+    resolveSlackEffectiveAllowFrom,
+    authorizeSlackSystemEventSender,
+    isSlackGroupDmSenderAllowed,
+  } = await import("./auth.js"));
+});
+
 describe("resolveSlackEffectiveAllowFrom", () => {
   const prevTtl = process.env.OPENCLAW_SLACK_PAIRING_ALLOWFROM_CACHE_TTL_MS;
-
-  beforeAll(async () => {
-    ({ clearSlackAllowFromCacheForTest, resolveSlackEffectiveAllowFrom } =
-      await import("./auth.js"));
-  });
 
   beforeEach(() => {
     readStoreAllowFromForDmPolicyMock.mockReset();
@@ -79,5 +85,98 @@ describe("resolveSlackEffectiveAllowFrom", () => {
     await resolveSlackEffectiveAllowFrom(ctx, { includePairingStore: true });
 
     expect(readStoreAllowFromForDmPolicyMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("isSlackGroupDmSenderAllowed", () => {
+  it("allows only explicit Slack user IDs from allowFrom", () => {
+    expect(
+      isSlackGroupDmSenderAllowed({
+        allowFrom: ["UALLOWED", "slack:U2", "*"],
+        senderId: "UALLOWED",
+      }),
+    ).toBe(true);
+    expect(
+      isSlackGroupDmSenderAllowed({
+        allowFrom: ["UALLOWED", "*"],
+        senderId: "UATTACKER",
+      }),
+    ).toBe(false);
+    expect(
+      isSlackGroupDmSenderAllowed({
+        allowFrom: ["*"],
+        senderId: "UANYONE",
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("authorizeSlackSystemEventSender group DMs", () => {
+  function makeAuthorizeCtx(params?: { allowFrom?: string[]; dmPolicy?: "pairing" | "open" }) {
+    return {
+      allowFrom: params?.allowFrom ?? [],
+      accountId: "main",
+      dmPolicy: params?.dmPolicy ?? "pairing",
+      dmEnabled: true,
+      allowNameMatching: true,
+      channelsConfig: {},
+      channelsConfigKeys: [],
+      defaultRequireMention: true,
+      isChannelAllowed: () => true,
+      resolveChannelName: async () => ({ name: "group-dm", type: "mpim" as const }),
+      resolveUserName: async () => ({ name: "Mallory" }),
+    } as unknown as SlackMonitorContext;
+  }
+
+  beforeEach(() => {
+    clearSlackAllowFromCacheForTest();
+    readStoreAllowFromForDmPolicyMock.mockReset();
+  });
+
+  it("allows MPDM system events for senders in explicit allowFrom", async () => {
+    const result = await authorizeSlackSystemEventSender({
+      ctx: makeAuthorizeCtx({ allowFrom: ["UALLOWED"] }),
+      senderId: "UALLOWED",
+      channelId: "G1",
+    });
+
+    expect(result).toEqual({
+      allowed: true,
+      channelType: "mpim",
+      channelName: "group-dm",
+    });
+  });
+
+  it("blocks MPDM system events for senders outside explicit allowFrom", async () => {
+    const result = await authorizeSlackSystemEventSender({
+      ctx: makeAuthorizeCtx({ allowFrom: ["UALLOWED"] }),
+      senderId: "UATTACKER",
+      channelId: "G1",
+    });
+
+    expect(result).toEqual({
+      allowed: false,
+      reason: "sender-not-allowlisted",
+      channelType: "mpim",
+      channelName: "group-dm",
+    });
+  });
+
+  it("does not use pairing-store allowFrom for MPDM system events", async () => {
+    readStoreAllowFromForDmPolicyMock.mockResolvedValue(["UALLOWED"]);
+
+    const result = await authorizeSlackSystemEventSender({
+      ctx: makeAuthorizeCtx({ dmPolicy: "pairing" }),
+      senderId: "UALLOWED",
+      channelId: "G1",
+    });
+
+    expect(result).toEqual({
+      allowed: false,
+      reason: "sender-not-allowlisted",
+      channelType: "mpim",
+      channelName: "group-dm",
+    });
+    expect(readStoreAllowFromForDmPolicyMock).not.toHaveBeenCalled();
   });
 });
