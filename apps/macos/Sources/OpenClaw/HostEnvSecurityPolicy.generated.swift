@@ -34,7 +34,16 @@ enum HostEnvSecurityPolicy {
         "MAVEN_OPTS",
         "SBT_OPTS",
         "GRADLE_OPTS",
-        "ANT_OPTS"
+        "ANT_OPTS",
+        "VIMINIT",
+        "EXINIT",
+        "GVIMINIT",
+        "LUA_INIT",
+        "LUA_INIT_5_1",
+        "LUA_INIT_5_2",
+        "LUA_INIT_5_3",
+        "LUA_INIT_5_4",
+        "HOSTALIASES"
     ]
 
     static let blockedOverrideKeys: Set<String> = [
