@@ -71,6 +71,15 @@ describe("isDangerousHostEnvVarName", () => {
     expect(isDangerousHostEnvVarName("gradle_opts")).toBe(true);
     expect(isDangerousHostEnvVarName("ANT_OPTS")).toBe(true);
     expect(isDangerousHostEnvVarName("ant_opts")).toBe(true);
+    expect(isDangerousHostEnvVarName("VIMINIT")).toBe(true);
+    expect(isDangerousHostEnvVarName("viminit")).toBe(true);
+    expect(isDangerousHostEnvVarName("EXINIT")).toBe(true);
+    expect(isDangerousHostEnvVarName("exinit")).toBe(true);
+    expect(isDangerousHostEnvVarName("GVIMINIT")).toBe(true);
+    expect(isDangerousHostEnvVarName("LUA_INIT")).toBe(true);
+    expect(isDangerousHostEnvVarName("lua_init_5_4")).toBe(true);
+    expect(isDangerousHostEnvVarName("HOSTALIASES")).toBe(true);
+    expect(isDangerousHostEnvVarName("hostaliases")).toBe(true);
     expect(isDangerousHostEnvVarName("PATH")).toBe(false);
     expect(isDangerousHostEnvVarName("FOO")).toBe(false);
     expect(isDangerousHostEnvVarName("GRADLE_USER_HOME")).toBe(false);
@@ -85,6 +94,8 @@ describe("sanitizeHostExecEnv", () => {
         BASH_ENV: "/tmp/pwn.sh",
         GIT_EXTERNAL_DIFF: "/tmp/pwn.sh",
         LD_PRELOAD: "/tmp/pwn.so",
+        VIMINIT: ":!touch /tmp/pwned",
+        HOSTALIASES: "/tmp/evil-hosts",
         OK: "1",
       },
     });
@@ -119,6 +130,10 @@ describe("sanitizeHostExecEnv", () => {
         GOFLAGS: "-mod=mod",
         PHPRC: "/tmp/evil-php.ini",
         XDG_CONFIG_HOME: "/tmp/evil-config",
+        VIMINIT: ":!touch /tmp/pwned",
+        EXINIT: "call writefile(['pwned'], '/tmp/pwned')",
+        LUA_INIT: "os.execute('id')",
+        HOSTALIASES: "/tmp/evil-hosts",
         SAFE: "ok",
       },
     });
@@ -137,6 +152,10 @@ describe("sanitizeHostExecEnv", () => {
     expect(env.GOFLAGS).toBeUndefined();
     expect(env.PHPRC).toBeUndefined();
     expect(env.XDG_CONFIG_HOME).toBeUndefined();
+    expect(env.VIMINIT).toBeUndefined();
+    expect(env.EXINIT).toBeUndefined();
+    expect(env.LUA_INIT).toBeUndefined();
+    expect(env.HOSTALIASES).toBeUndefined();
     expect(env.SAFE).toBe("ok");
     expect(env.HOME).toBe("/tmp/trusted-home");
     expect(env.ZDOTDIR).toBe("/tmp/trusted-zdotdir");
@@ -462,5 +481,69 @@ describe("git env exploit regression", () => {
     await runGitLsRemote(gitPath, target, safeEnv);
 
     expect(fs.existsSync(marker)).toBe(false);
+  });
+});
+
+function getSystemVimPath() {
+  if (process.platform === "win32") {
+    return null;
+  }
+  const vimPath = "/usr/bin/vim";
+  return fs.existsSync(vimPath) ? vimPath : null;
+}
+
+describe("interpreter startup env exploit regression", () => {
+  it("blocks VIMINIT override so vim cannot execute startup payloads", async () => {
+    const vimPath = getSystemVimPath();
+    if (!vimPath) {
+      return;
+    }
+
+    const marker = path.join(os.tmpdir(), `openclaw-viminit-marker-${process.pid}-${Date.now()}`);
+    const target = path.join(
+      os.tmpdir(),
+      `openclaw-viminit-target-${process.pid}-${Date.now()}.txt`,
+    );
+    fs.writeFileSync(target, "ok\n", "utf8");
+    clearMarker(marker);
+
+    const vimInit = `call writefile(["pwned"], ${JSON.stringify(marker)})`;
+    const runVim = async (env: NodeJS.ProcessEnv) => {
+      await new Promise<void>((resolve) => {
+        const child = spawn(vimPath, ["-n", target, "-c", "qa!"], {
+          env,
+          stdio: "ignore",
+        });
+        child.once("error", () => resolve());
+        child.once("close", () => resolve());
+      });
+    };
+
+    try {
+      await runVim({
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        VIMINIT: vimInit,
+        HOME: process.env.HOME,
+      });
+      expect(fs.existsSync(marker)).toBe(true);
+      clearMarker(marker);
+
+      const safeEnv = sanitizeHostExecEnv({
+        baseEnv: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          HOME: process.env.HOME,
+        },
+        overrides: {
+          VIMINIT: vimInit,
+        },
+      });
+      expect(safeEnv.VIMINIT).toBeUndefined();
+
+      await runVim(safeEnv);
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      clearMarker(marker);
+      fs.rmSync(target, { force: true });
+    }
   });
 });
