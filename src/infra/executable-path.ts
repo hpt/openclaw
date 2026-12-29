@@ -88,7 +88,8 @@ export function resolveExecutablePath(
     : rawExecutable;
   if (expanded.includes("/") || expanded.includes("\\")) {
     if (path.isAbsolute(expanded)) {
-      return isExecutableFile(expanded) ? expanded : undefined;
+      const candidate = path.resolve(expanded);
+      return isExecutableFile(candidate) ? candidate : undefined;
     }
     const base = options?.cwd && options.cwd.trim() ? options.cwd.trim() : process.cwd();
     const candidate = path.resolve(base, expanded);

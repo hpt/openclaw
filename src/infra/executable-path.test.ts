@@ -66,6 +66,7 @@ describe("executable path helpers", () => {
     await fs.chmod(pathTool, 0o755);
 
     expect(resolveExecutablePath(absoluteTool)).toBe(absoluteTool);
+    expect(resolveExecutablePath(path.join(base, "bin", "..", "absolute-tool"))).toBe(absoluteTool);
     expect(
       path.normalize(resolveExecutablePath("~/home-tool", { env: { HOME: homeDir } }) ?? ""),
     ).toBe(path.normalize(homeTool));
