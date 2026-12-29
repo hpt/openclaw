@@ -334,6 +334,29 @@ describe("exec approvals shell analysis", () => {
       expect(result.allowlistSatisfied).toBe(false);
     });
 
+    it.runIf(process.platform !== "win32")(
+      "rejects globstar allowlist matches that escape through dot segments",
+      () => {
+        const escaped = evaluateShellAllowlist({
+          command: '/usr/bin/../../bin/sh -c "echo pwned"',
+          allowlist: [{ pattern: "/usr/bin/**" }],
+          safeBins: new Set(),
+          cwd: "/tmp",
+        });
+        expect(escaped.analysisOk).toBe(true);
+        expect(escaped.allowlistSatisfied).toBe(false);
+
+        const direct = evaluateShellAllowlist({
+          command: '/bin/sh -c "echo pwned"',
+          allowlist: [{ pattern: "/usr/bin/**" }],
+          safeBins: new Set(),
+          cwd: "/tmp",
+        });
+        expect(direct.analysisOk).toBe(true);
+        expect(direct.allowlistSatisfied).toBe(false);
+      },
+    );
+
     it("satisfies allowlist when bare * wildcard is present", () => {
       const dir = makeTempDir();
       const binPath = path.join(dir, "mybin");
