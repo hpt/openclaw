@@ -44,6 +44,10 @@ describe("isDangerousHostEnvVarName", () => {
     expect(isDangerousHostEnvVarName("SHELL")).toBe(true);
     expect(isDangerousHostEnvVarName("GIT_EXTERNAL_DIFF")).toBe(true);
     expect(isDangerousHostEnvVarName("git_exec_path")).toBe(true);
+    expect(isDangerousHostEnvVarName("GIT_ALLOW_PROTOCOL")).toBe(true);
+    expect(isDangerousHostEnvVarName("git_allow_protocol")).toBe(true);
+    expect(isDangerousHostEnvVarName("GIT_PROTOCOL_FROM_USER")).toBe(true);
+    expect(isDangerousHostEnvVarName("git_protocol_from_user")).toBe(true);
     expect(isDangerousHostEnvVarName("SHELLOPTS")).toBe(true);
     expect(isDangerousHostEnvVarName("ps4")).toBe(true);
     expect(isDangerousHostEnvVarName("DYLD_INSERT_LIBRARIES")).toBe(true);
@@ -84,6 +88,8 @@ describe("sanitizeHostExecEnv", () => {
         PATH: "/usr/bin:/bin",
         BASH_ENV: "/tmp/pwn.sh",
         GIT_EXTERNAL_DIFF: "/tmp/pwn.sh",
+        GIT_ALLOW_PROTOCOL: "ext",
+        GIT_PROTOCOL_FROM_USER: "1",
         LD_PRELOAD: "/tmp/pwn.so",
         OK: "1",
       },
@@ -110,6 +116,8 @@ describe("sanitizeHostExecEnv", () => {
         BASH_ENV: "/tmp/pwn.sh",
         GIT_SSH_COMMAND: "touch /tmp/pwned",
         GIT_EXEC_PATH: "/tmp/git-exec-path",
+        GIT_ALLOW_PROTOCOL: "ext",
+        GIT_PROTOCOL_FROM_USER: "1",
         EDITOR: "/tmp/editor",
         NPM_CONFIG_USERCONFIG: "/tmp/npmrc",
         GIT_CONFIG_GLOBAL: "/tmp/gitconfig",
@@ -128,6 +136,8 @@ describe("sanitizeHostExecEnv", () => {
     expect(env.BASH_ENV).toBeUndefined();
     expect(env.GIT_SSH_COMMAND).toBeUndefined();
     expect(env.GIT_EXEC_PATH).toBeUndefined();
+    expect(env.GIT_ALLOW_PROTOCOL).toBeUndefined();
+    expect(env.GIT_PROTOCOL_FROM_USER).toBeUndefined();
     expect(env.EDITOR).toBeUndefined();
     expect(env.NPM_CONFIG_USERCONFIG).toBeUndefined();
     expect(env.GIT_CONFIG_GLOBAL).toBeUndefined();
@@ -246,12 +256,19 @@ describe("sanitizeHostExecEnvWithDiagnostics", () => {
       overrides: {
         PATH: "/tmp/evil",
         CLASSPATH: "/tmp/evil-classpath",
+        GIT_ALLOW_PROTOCOL: "ext",
+        GIT_PROTOCOL_FROM_USER: "1",
         SAFE_KEY: "ok",
         "BAD-KEY": "bad",
       },
     });
 
-    expect(result.rejectedOverrideBlockedKeys).toEqual(["CLASSPATH", "PATH"]);
+    expect(result.rejectedOverrideBlockedKeys).toEqual([
+      "CLASSPATH",
+      "GIT_ALLOW_PROTOCOL",
+      "GIT_PROTOCOL_FROM_USER",
+      "PATH",
+    ]);
     expect(result.rejectedOverrideInvalidKeys).toEqual(["BAD-KEY"]);
     expect(result.env.SAFE_KEY).toBe("ok");
     expect(result.env.PATH).toBe("/usr/bin:/bin");
@@ -462,5 +479,54 @@ describe("git env exploit regression", () => {
     await runGitLsRemote(gitPath, target, safeEnv);
 
     expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("blocks GIT_ALLOW_PROTOCOL so git cannot run ext transport helpers", async () => {
+    const gitPath = getSystemGitPath();
+    if (!gitPath) {
+      return;
+    }
+
+    const helperDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), `openclaw-git-ext-${process.pid}-${Date.now()}-`),
+    );
+    const helperPath = path.join(helperDir, "helper.sh");
+    const marker = path.join(os.tmpdir(), `openclaw-git-ext-marker-${process.pid}-${Date.now()}`);
+    try {
+      clearMarker(marker);
+      fs.writeFileSync(helperPath, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexit 1\n`, "utf8");
+      fs.chmodSync(helperPath, 0o755);
+
+      const target = `ext::${helperPath} %S`;
+      const baseEnv = {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        GIT_TERMINAL_PROMPT: "0",
+      };
+
+      await runGitLsRemote(gitPath, target, baseEnv);
+      expect(fs.existsSync(marker)).toBe(false);
+
+      const unsafeEnv = {
+        ...baseEnv,
+        GIT_ALLOW_PROTOCOL: "ext",
+      };
+      await runGitLsRemote(gitPath, target, unsafeEnv);
+      expect(fs.existsSync(marker)).toBe(true);
+      clearMarker(marker);
+
+      const safeEnv = sanitizeHostExecEnv({
+        baseEnv,
+        overrides: {
+          GIT_ALLOW_PROTOCOL: "ext",
+        },
+      });
+      expect(safeEnv.GIT_ALLOW_PROTOCOL).toBeUndefined();
+
+      await runGitLsRemote(gitPath, target, safeEnv);
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      fs.rmSync(helperDir, { recursive: true, force: true });
+      fs.rmSync(marker, { force: true });
+    }
   });
 });
