@@ -79,7 +79,12 @@ enum HostEnvSecurityPolicy {
         "GEM_PATH",
         "BUNDLE_GEMFILE",
         "COMPOSER_HOME",
-        "XDG_CONFIG_HOME"
+        "XDG_CONFIG_HOME",
+        "RUSTUP_DIST_ROOT",
+        "RUSTUP_DIST_SERVER",
+        "RUSTUP_HOME",
+        "RUSTUP_TOOLCHAIN",
+        "RUSTUP_UPDATE_ROOT"
     ]
 
     static let blockedOverridePrefixes: [String] = [

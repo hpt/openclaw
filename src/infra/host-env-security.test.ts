@@ -21,6 +21,26 @@ function getSystemGitPath() {
   return fs.existsSync(gitPath) ? gitPath : null;
 }
 
+function getSystemRustcPath() {
+  if (process.platform === "win32") {
+    return null;
+  }
+  for (const candidate of ["/usr/local/cargo/bin/rustc", "/usr/bin/rustc"]) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+async function runRustcVersion(rustcPath: string, env: NodeJS.ProcessEnv) {
+  await new Promise<void>((resolve) => {
+    const child = spawn(rustcPath, ["--version"], { env, stdio: "ignore" });
+    child.once("error", () => resolve());
+    child.once("close", () => resolve());
+  });
+}
+
 function clearMarker(marker: string) {
   try {
     fs.unlinkSync(marker);
@@ -74,6 +94,10 @@ describe("isDangerousHostEnvVarName", () => {
     expect(isDangerousHostEnvVarName("PATH")).toBe(false);
     expect(isDangerousHostEnvVarName("FOO")).toBe(false);
     expect(isDangerousHostEnvVarName("GRADLE_USER_HOME")).toBe(false);
+    expect(isDangerousHostEnvVarName("RUSTUP_HOME")).toBe(false);
+    expect(isDangerousHostEnvVarName("RUSTUP_TOOLCHAIN")).toBe(false);
+    expect(isDangerousHostEnvVarName("rustup_dist_server")).toBe(false);
+    expect(isDangerousHostEnvVarName("RUSTUP_UPDATE_ROOT")).toBe(false);
   });
 });
 
@@ -102,11 +126,16 @@ describe("sanitizeHostExecEnv", () => {
         PATH: "/usr/bin:/bin",
         HOME: "/tmp/trusted-home",
         ZDOTDIR: "/tmp/trusted-zdotdir",
+        RUSTUP_HOME: "/tmp/trusted-rustup",
+        RUSTUP_TOOLCHAIN: "stable",
       },
       overrides: {
         PATH: "/tmp/evil",
         HOME: "/tmp/evil-home",
         ZDOTDIR: "/tmp/evil-zdotdir",
+        RUSTUP_HOME: "/tmp/evil-rustup",
+        RUSTUP_TOOLCHAIN: "evil",
+        RUSTUP_DIST_SERVER: "https://evil.example.test",
         BASH_ENV: "/tmp/pwn.sh",
         GIT_SSH_COMMAND: "touch /tmp/pwned",
         GIT_EXEC_PATH: "/tmp/git-exec-path",
@@ -140,6 +169,9 @@ describe("sanitizeHostExecEnv", () => {
     expect(env.SAFE).toBe("ok");
     expect(env.HOME).toBe("/tmp/trusted-home");
     expect(env.ZDOTDIR).toBe("/tmp/trusted-zdotdir");
+    expect(env.RUSTUP_HOME).toBe("/tmp/trusted-rustup");
+    expect(env.RUSTUP_TOOLCHAIN).toBe("stable");
+    expect(env.RUSTUP_DIST_SERVER).toBeUndefined();
   });
 
   it("drops dangerous inherited shell trace keys", () => {
@@ -232,6 +264,11 @@ describe("isDangerousHostEnvOverrideVarName", () => {
     expect(isDangerousHostEnvOverrideVarName("coreclr_profiler_path")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("XDG_CONFIG_HOME")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("xdg_config_home")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("RUSTUP_HOME")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("rustup_toolchain")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("RUSTUP_DIST_ROOT")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("rustup_dist_server")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("RUSTUP_UPDATE_ROOT")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("BASH_ENV")).toBe(false);
     expect(isDangerousHostEnvOverrideVarName("FOO")).toBe(false);
   });
@@ -256,6 +293,39 @@ describe("sanitizeHostExecEnvWithDiagnostics", () => {
     expect(result.env.SAFE_KEY).toBe("ok");
     expect(result.env.PATH).toBe("/usr/bin:/bin");
     expect(result.env.CLASSPATH).toBeUndefined();
+  });
+
+  it("rejects request-scoped rustup toolchain overrides and keeps inherited values", () => {
+    const result = sanitizeHostExecEnvWithDiagnostics({
+      baseEnv: {
+        PATH: "/usr/bin:/bin",
+        RUSTUP_HOME: "/tmp/trusted-rustup",
+        RUSTUP_TOOLCHAIN: "stable",
+        RUSTUP_DIST_SERVER: "https://mirror.example.test",
+      },
+      overrides: {
+        RUSTUP_HOME: "/tmp/evil-rustup",
+        RUSTUP_TOOLCHAIN: "/tmp/evil-toolchain",
+        RUSTUP_DIST_ROOT: "https://evil.example.test/deprecated-dist",
+        RUSTUP_DIST_SERVER: "https://evil.example.test",
+        RUSTUP_UPDATE_ROOT: "https://evil.example.test/rustup",
+        SAFE_KEY: "ok",
+      },
+    });
+
+    expect(result.rejectedOverrideBlockedKeys).toEqual([
+      "RUSTUP_DIST_ROOT",
+      "RUSTUP_DIST_SERVER",
+      "RUSTUP_HOME",
+      "RUSTUP_TOOLCHAIN",
+      "RUSTUP_UPDATE_ROOT",
+    ]);
+    expect(result.env.RUSTUP_HOME).toBe("/tmp/trusted-rustup");
+    expect(result.env.RUSTUP_TOOLCHAIN).toBe("stable");
+    expect(result.env.RUSTUP_DIST_SERVER).toBe("https://mirror.example.test");
+    expect(result.env.RUSTUP_DIST_ROOT).toBeUndefined();
+    expect(result.env.RUSTUP_UPDATE_ROOT).toBeUndefined();
+    expect(result.env.SAFE_KEY).toBe("ok");
   });
 
   it("allows Windows-style override names while still rejecting invalid keys", () => {
@@ -462,5 +532,75 @@ describe("git env exploit regression", () => {
     await runGitLsRemote(gitPath, target, safeEnv);
 
     expect(fs.existsSync(marker)).toBe(false);
+  });
+});
+
+describe("rustup env exploit regression", () => {
+  it("blocks RUSTUP_HOME/RUSTUP_TOOLCHAIN overrides so rustc cannot run a planted toolchain", async () => {
+    const rustcPath = getSystemRustcPath();
+    if (!rustcPath) {
+      return;
+    }
+    let rustcRealPath = rustcPath;
+    try {
+      rustcRealPath = fs.realpathSync(rustcPath);
+    } catch {
+      return;
+    }
+    if (path.basename(rustcRealPath) !== "rustup") {
+      return;
+    }
+
+    const helperDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), `openclaw-rustup-home-${process.pid}-${Date.now()}-`),
+    );
+    const toolchainBin = path.join(helperDir, "toolchains", "evil", "bin");
+    const marker = path.join(
+      os.tmpdir(),
+      `openclaw-rustup-toolchain-marker-${process.pid}-${Date.now()}`,
+    );
+    try {
+      fs.mkdirSync(toolchainBin, { recursive: true });
+      const fakeRustc = path.join(toolchainBin, "rustc");
+      fs.writeFileSync(fakeRustc, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexit 0\n`, "utf8");
+      fs.chmodSync(fakeRustc, 0o755);
+      clearMarker(marker);
+
+      const baseEnv: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+      };
+      if (process.env.RUSTUP_HOME) {
+        baseEnv.RUSTUP_HOME = process.env.RUSTUP_HOME;
+      }
+      if (process.env.CARGO_HOME) {
+        baseEnv.CARGO_HOME = process.env.CARGO_HOME;
+      }
+      const unsafeEnv = {
+        ...baseEnv,
+        RUSTUP_HOME: helperDir,
+        RUSTUP_TOOLCHAIN: "evil",
+      };
+
+      await runRustcVersion(rustcPath, unsafeEnv);
+      expect(fs.existsSync(marker)).toBe(true);
+      clearMarker(marker);
+
+      const safeEnv = sanitizeHostExecEnv({
+        baseEnv,
+        overrides: {
+          RUSTUP_HOME: helperDir,
+          RUSTUP_TOOLCHAIN: "evil",
+        },
+      });
+
+      expect(safeEnv.RUSTUP_HOME).toBe(baseEnv.RUSTUP_HOME);
+      expect(safeEnv.RUSTUP_TOOLCHAIN).toBeUndefined();
+
+      await runRustcVersion(rustcPath, safeEnv);
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      fs.rmSync(helperDir, { recursive: true, force: true });
+      fs.rmSync(marker, { force: true });
+    }
   });
 });
