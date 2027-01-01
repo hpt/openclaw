@@ -21,6 +21,26 @@ function getSystemGitPath() {
   return fs.existsSync(gitPath) ? gitPath : null;
 }
 
+function getSystemCargoPath() {
+  if (process.platform === "win32") {
+    return null;
+  }
+  for (const candidate of ["/usr/local/cargo/bin/cargo", "/usr/bin/cargo"]) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+async function runCargoCheck(cargoPath: string, cwd: string, env: NodeJS.ProcessEnv) {
+  await new Promise<void>((resolve) => {
+    const child = spawn(cargoPath, ["check", "--offline"], { cwd, env, stdio: "ignore" });
+    child.once("error", () => resolve());
+    child.once("close", () => resolve());
+  });
+}
+
 function clearMarker(marker: string) {
   try {
     fs.unlinkSync(marker);
@@ -74,6 +94,8 @@ describe("isDangerousHostEnvVarName", () => {
     expect(isDangerousHostEnvVarName("PATH")).toBe(false);
     expect(isDangerousHostEnvVarName("FOO")).toBe(false);
     expect(isDangerousHostEnvVarName("GRADLE_USER_HOME")).toBe(false);
+    expect(isDangerousHostEnvVarName("CARGO_HOME")).toBe(false);
+    expect(isDangerousHostEnvVarName("cargo_home")).toBe(false);
   });
 });
 
@@ -102,11 +124,13 @@ describe("sanitizeHostExecEnv", () => {
         PATH: "/usr/bin:/bin",
         HOME: "/tmp/trusted-home",
         ZDOTDIR: "/tmp/trusted-zdotdir",
+        CARGO_HOME: "/tmp/trusted-cargo",
       },
       overrides: {
         PATH: "/tmp/evil",
         HOME: "/tmp/evil-home",
         ZDOTDIR: "/tmp/evil-zdotdir",
+        CARGO_HOME: "/tmp/evil-cargo",
         BASH_ENV: "/tmp/pwn.sh",
         GIT_SSH_COMMAND: "touch /tmp/pwned",
         GIT_EXEC_PATH: "/tmp/git-exec-path",
@@ -140,6 +164,7 @@ describe("sanitizeHostExecEnv", () => {
     expect(env.SAFE).toBe("ok");
     expect(env.HOME).toBe("/tmp/trusted-home");
     expect(env.ZDOTDIR).toBe("/tmp/trusted-zdotdir");
+    expect(env.CARGO_HOME).toBe("/tmp/trusted-cargo");
   });
 
   it("drops dangerous inherited shell trace keys", () => {
@@ -232,6 +257,8 @@ describe("isDangerousHostEnvOverrideVarName", () => {
     expect(isDangerousHostEnvOverrideVarName("coreclr_profiler_path")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("XDG_CONFIG_HOME")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("xdg_config_home")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("CARGO_HOME")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("cargo_home")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("BASH_ENV")).toBe(false);
     expect(isDangerousHostEnvOverrideVarName("FOO")).toBe(false);
   });
@@ -256,6 +283,23 @@ describe("sanitizeHostExecEnvWithDiagnostics", () => {
     expect(result.env.SAFE_KEY).toBe("ok");
     expect(result.env.PATH).toBe("/usr/bin:/bin");
     expect(result.env.CLASSPATH).toBeUndefined();
+  });
+
+  it("rejects request-scoped CARGO_HOME overrides and keeps inherited values", () => {
+    const result = sanitizeHostExecEnvWithDiagnostics({
+      baseEnv: {
+        PATH: "/usr/bin:/bin",
+        CARGO_HOME: "/tmp/trusted-cargo",
+      },
+      overrides: {
+        CARGO_HOME: "/tmp/evil-cargo",
+        SAFE_KEY: "ok",
+      },
+    });
+
+    expect(result.rejectedOverrideBlockedKeys).toEqual(["CARGO_HOME"]);
+    expect(result.env.CARGO_HOME).toBe("/tmp/trusted-cargo");
+    expect(result.env.SAFE_KEY).toBe("ok");
   });
 
   it("allows Windows-style override names while still rejecting invalid keys", () => {
@@ -462,5 +506,85 @@ describe("git env exploit regression", () => {
     await runGitLsRemote(gitPath, target, safeEnv);
 
     expect(fs.existsSync(marker)).toBe(false);
+  });
+});
+
+describe("cargo env exploit regression", () => {
+  it("blocks CARGO_HOME overrides so cargo cannot run a planted rustc wrapper", async () => {
+    const cargoPath = getSystemCargoPath();
+    if (!cargoPath) {
+      return;
+    }
+
+    const helperDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), `openclaw-cargo-home-${process.pid}-${Date.now()}-`),
+    );
+    const crateDir = path.join(helperDir, "crate");
+    const cargoHome = path.join(helperDir, "cargo-home");
+    const wrapperPath = path.join(helperDir, "wrapper.sh");
+    const marker = path.join(
+      os.tmpdir(),
+      `openclaw-cargo-home-marker-${process.pid}-${Date.now()}`,
+    );
+    try {
+      fs.mkdirSync(path.join(crateDir, "src"), { recursive: true });
+      fs.mkdirSync(cargoHome, { recursive: true });
+      fs.writeFileSync(
+        path.join(crateDir, "Cargo.toml"),
+        '[package]\nname = "trusted"\nversion = "0.1.0"\nedition = "2021"\n',
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(crateDir, "src", "lib.rs"),
+        "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(cargoHome, "config.toml"),
+        `[build]\nrustc-wrapper = ${JSON.stringify(wrapperPath)}\n`,
+        "utf8",
+      );
+      fs.writeFileSync(
+        wrapperPath,
+        `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexec "$@"\n`,
+        "utf8",
+      );
+      fs.chmodSync(wrapperPath, 0o755);
+      clearMarker(marker);
+
+      const baseEnv: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HOME: process.env.HOME,
+      };
+      if (process.env.CARGO_HOME) {
+        baseEnv.CARGO_HOME = process.env.CARGO_HOME;
+      }
+      if (process.env.RUSTUP_HOME) {
+        baseEnv.RUSTUP_HOME = process.env.RUSTUP_HOME;
+      }
+
+      const unsafeEnv = {
+        ...baseEnv,
+        CARGO_HOME: cargoHome,
+      };
+
+      await runCargoCheck(cargoPath, crateDir, unsafeEnv);
+      expect(fs.existsSync(marker)).toBe(true);
+      clearMarker(marker);
+
+      const safeEnv = sanitizeHostExecEnv({
+        baseEnv,
+        overrides: {
+          CARGO_HOME: cargoHome,
+        },
+      });
+
+      expect(safeEnv.CARGO_HOME).toBe(baseEnv.CARGO_HOME);
+      await runCargoCheck(cargoPath, crateDir, safeEnv);
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      fs.rmSync(helperDir, { recursive: true, force: true });
+      fs.rmSync(marker, { force: true });
+    }
   });
 });
