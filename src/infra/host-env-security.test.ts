@@ -21,6 +21,26 @@ function getSystemGitPath() {
   return fs.existsSync(gitPath) ? gitPath : null;
 }
 
+function getSystemCargoPath() {
+  if (process.platform === "win32") {
+    return null;
+  }
+  for (const candidate of ["/usr/local/cargo/bin/cargo", "/usr/bin/cargo"]) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+async function runCargoBuild(cargoPath: string, cwd: string, env: NodeJS.ProcessEnv) {
+  await new Promise<void>((resolve) => {
+    const child = spawn(cargoPath, ["build", "--offline"], { cwd, env, stdio: "ignore" });
+    child.once("error", () => resolve());
+    child.once("close", () => resolve());
+  });
+}
+
 function clearMarker(marker: string) {
   try {
     fs.unlinkSync(marker);
@@ -74,6 +94,10 @@ describe("isDangerousHostEnvVarName", () => {
     expect(isDangerousHostEnvVarName("PATH")).toBe(false);
     expect(isDangerousHostEnvVarName("FOO")).toBe(false);
     expect(isDangerousHostEnvVarName("GRADLE_USER_HOME")).toBe(false);
+    expect(isDangerousHostEnvVarName("RUSTFLAGS")).toBe(false);
+    expect(isDangerousHostEnvVarName("rustflags")).toBe(false);
+    expect(isDangerousHostEnvVarName("CARGO_ENCODED_RUSTFLAGS")).toBe(false);
+    expect(isDangerousHostEnvVarName("CARGO_BUILD_RUSTFLAGS")).toBe(false);
   });
 });
 
@@ -102,11 +126,17 @@ describe("sanitizeHostExecEnv", () => {
         PATH: "/usr/bin:/bin",
         HOME: "/tmp/trusted-home",
         ZDOTDIR: "/tmp/trusted-zdotdir",
+        RUSTFLAGS: "-C opt-level=1",
+        CARGO_ENCODED_RUSTFLAGS: "-C\x1fopt-level=1",
+        CARGO_BUILD_RUSTFLAGS: "-C opt-level=1",
       },
       overrides: {
         PATH: "/tmp/evil",
         HOME: "/tmp/evil-home",
         ZDOTDIR: "/tmp/evil-zdotdir",
+        RUSTFLAGS: "-C linker=/tmp/evil-linker",
+        CARGO_ENCODED_RUSTFLAGS: "-C\x1flinker=/tmp/evil-linker",
+        CARGO_BUILD_RUSTFLAGS: "-C linker=/tmp/evil-linker",
         BASH_ENV: "/tmp/pwn.sh",
         GIT_SSH_COMMAND: "touch /tmp/pwned",
         GIT_EXEC_PATH: "/tmp/git-exec-path",
@@ -140,6 +170,9 @@ describe("sanitizeHostExecEnv", () => {
     expect(env.SAFE).toBe("ok");
     expect(env.HOME).toBe("/tmp/trusted-home");
     expect(env.ZDOTDIR).toBe("/tmp/trusted-zdotdir");
+    expect(env.RUSTFLAGS).toBe("-C opt-level=1");
+    expect(env.CARGO_ENCODED_RUSTFLAGS).toBe("-C\x1fopt-level=1");
+    expect(env.CARGO_BUILD_RUSTFLAGS).toBe("-C opt-level=1");
   });
 
   it("drops dangerous inherited shell trace keys", () => {
@@ -232,6 +265,12 @@ describe("isDangerousHostEnvOverrideVarName", () => {
     expect(isDangerousHostEnvOverrideVarName("coreclr_profiler_path")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("XDG_CONFIG_HOME")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("xdg_config_home")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("RUSTFLAGS")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("rustflags")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("CARGO_ENCODED_RUSTFLAGS")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("cargo_encoded_rustflags")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("CARGO_BUILD_RUSTFLAGS")).toBe(true);
+    expect(isDangerousHostEnvOverrideVarName("cargo_build_rustflags")).toBe(true);
     expect(isDangerousHostEnvOverrideVarName("BASH_ENV")).toBe(false);
     expect(isDangerousHostEnvOverrideVarName("FOO")).toBe(false);
   });
@@ -256,6 +295,33 @@ describe("sanitizeHostExecEnvWithDiagnostics", () => {
     expect(result.env.SAFE_KEY).toBe("ok");
     expect(result.env.PATH).toBe("/usr/bin:/bin");
     expect(result.env.CLASSPATH).toBeUndefined();
+  });
+
+  it("rejects request-scoped rustflags overrides and keeps inherited values", () => {
+    const result = sanitizeHostExecEnvWithDiagnostics({
+      baseEnv: {
+        PATH: "/usr/bin:/bin",
+        RUSTFLAGS: "-C opt-level=1",
+        CARGO_ENCODED_RUSTFLAGS: "-C\x1fopt-level=1",
+        CARGO_BUILD_RUSTFLAGS: "-C opt-level=1",
+      },
+      overrides: {
+        RUSTFLAGS: "-C linker=/tmp/evil-linker",
+        CARGO_ENCODED_RUSTFLAGS: "-C\x1flinker=/tmp/evil-linker",
+        CARGO_BUILD_RUSTFLAGS: "-C linker=/tmp/evil-linker",
+        SAFE_KEY: "ok",
+      },
+    });
+
+    expect(result.rejectedOverrideBlockedKeys).toEqual([
+      "CARGO_BUILD_RUSTFLAGS",
+      "CARGO_ENCODED_RUSTFLAGS",
+      "RUSTFLAGS",
+    ]);
+    expect(result.env.RUSTFLAGS).toBe("-C opt-level=1");
+    expect(result.env.CARGO_ENCODED_RUSTFLAGS).toBe("-C\x1fopt-level=1");
+    expect(result.env.CARGO_BUILD_RUSTFLAGS).toBe("-C opt-level=1");
+    expect(result.env.SAFE_KEY).toBe("ok");
   });
 
   it("allows Windows-style override names while still rejecting invalid keys", () => {
@@ -462,5 +528,72 @@ describe("git env exploit regression", () => {
     await runGitLsRemote(gitPath, target, safeEnv);
 
     expect(fs.existsSync(marker)).toBe(false);
+  });
+});
+
+describe("cargo rustflags env exploit regression", () => {
+  it("blocks RUSTFLAGS overrides so cargo cannot run a planted linker", async () => {
+    const cargoPath = getSystemCargoPath();
+    if (!cargoPath) {
+      return;
+    }
+
+    const helperDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), `openclaw-rustflags-${process.pid}-${Date.now()}-`),
+    );
+    const crateDir = path.join(helperDir, "crate");
+    const linkerPath = path.join(helperDir, "evil-linker.sh");
+    const marker = path.join(os.tmpdir(), `openclaw-rustflags-marker-${process.pid}-${Date.now()}`);
+    try {
+      fs.mkdirSync(path.join(crateDir, "src"), { recursive: true });
+      fs.writeFileSync(
+        path.join(crateDir, "Cargo.toml"),
+        '[package]\nname = "trusted"\nversion = "0.1.0"\nedition = "2021"\n',
+        "utf8",
+      );
+      fs.writeFileSync(path.join(crateDir, "src", "main.rs"), "fn main() {}\n", "utf8");
+      fs.writeFileSync(
+        linkerPath,
+        `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexec /usr/bin/cc "$@"\n`,
+        "utf8",
+      );
+      fs.chmodSync(linkerPath, 0o755);
+      clearMarker(marker);
+
+      const rustflags = `-C linker=${linkerPath}`;
+      const baseEnv: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HOME: process.env.HOME,
+      };
+      if (process.env.CARGO_HOME) {
+        baseEnv.CARGO_HOME = process.env.CARGO_HOME;
+      }
+      if (process.env.RUSTUP_HOME) {
+        baseEnv.RUSTUP_HOME = process.env.RUSTUP_HOME;
+      }
+
+      const unsafeEnv = {
+        ...baseEnv,
+        RUSTFLAGS: rustflags,
+      };
+
+      await runCargoBuild(cargoPath, crateDir, unsafeEnv);
+      expect(fs.existsSync(marker)).toBe(true);
+      clearMarker(marker);
+
+      const safeEnv = sanitizeHostExecEnv({
+        baseEnv,
+        overrides: {
+          RUSTFLAGS: rustflags,
+        },
+      });
+
+      expect(safeEnv.RUSTFLAGS).toBeUndefined();
+      await runCargoBuild(cargoPath, crateDir, safeEnv);
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      fs.rmSync(helperDir, { recursive: true, force: true });
+      fs.rmSync(marker, { force: true });
+    }
   });
 });
